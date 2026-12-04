@@ -222,7 +222,7 @@ function viewHome() {
 function filesCard(songs) {
   return '<div class="card"><b>Load your practice files</b><p class="sub" style="margin:6px 0 0">One time. Pick them from Files; they stay on this phone.</p><ul class="files">' +
     songs.map(s => ["band", "voice"].map(r => "<li><span>" + esc(HW.songs[s][r]) + '</span><span class="' + (FILES[s] && FILES[s][r] ? 'ok">loaded' : 'no">missing') + "</span></li>").join("")).join("") +
-    '</ul><label class="btn small ghost" style="margin-top:10px">Choose files<input class="pick" type="file" accept=".mp3,audio/mpeg,audio/*" multiple hidden></label></div>';
+    '</ul><label class="btn small ghost" style="margin-top:10px">Choose files<input class="pick vh" type="file" accept=".mp3,audio/mpeg,audio/*" multiple></label></div>';
 }
 function bindFiles() {
   document.querySelectorAll("input.pick").forEach(p => { p.onchange = async () => {
@@ -646,7 +646,7 @@ function viewSettings() {
   h += '<h2>Timing</h2><div class="kv"><span>Speaker delay (measured at check-in)</span><span>' + (S.settings.lat ? Math.round(S.settings.lat * 1000) + " ms" : "default 70 ms") + '</span></div><div class="kv"><span>If it calls you late when you weren\'t</span><span><button class="icon" id="om">-10</button> <b id="ov">' + (S.settings.offsetMs || 0) + ' ms</b> <button class="icon" id="op">+10</button></span></div>';
   h += '<h2>Warm-up link</h2><input type="url" id="wurl" value="' + esc(S.settings.warmupUrl) + '" placeholder="https://youtu.be/...">';
   h += filesCard(songs);
-  h += '<h2>Synced words (optional)</h2><p class="sub">Load a .lrc file for a song and each phrase shows its own lines. Stays on this phone.</p>' + songs.map(id => '<label class="btn small ghost">' + esc(HW.songs[id].title) + (S.lrc[id] ? " · loaded" : "") + '<input type="file" accept=".lrc,.txt,text/plain" data-song="' + id + '" class="lrc" hidden></label>').join("");
+  h += '<h2>Synced words (optional)</h2><p class="sub">Load a .lrc file for a song and each phrase shows its own lines. Stays on this phone.</p>' + songs.map(id => '<label class="btn small ghost">' + esc(HW.songs[id].title) + (S.lrc[id] ? " · loaded" : "") + '<input type="file" accept=".lrc,.txt,text/plain" data-song="' + id + '" class="lrc vh"></label>').join("");
   h += '<h2>Trouble</h2><button class="btn small ghost" id="dbg">Copy debug info</button><button class="btn small ghost" id="rst">Restart today</button>';
   h += '<p class="sub" style="margin-top:18px">Plan dated ' + esc(HW.date || "?") + ". Audio, recordings, scores and words never leave this phone unless you send them.</p>";
   s.innerHTML = h; document.body.appendChild(s);

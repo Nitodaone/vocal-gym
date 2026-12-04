@@ -1,0 +1,140 @@
+{
+ "version": 1,
+ "date": "2026-12-04",
+ "note": "Dance With Me today. Four phrases, easy to hard. Clear each one 4 times out of 5 or it comes back tomorrow.",
+ "warmupMinutes": 10,
+ "caps": {
+  "reps": 150,
+  "topReps": 30
+ },
+ "songs": {
+  "dwm": {
+   "title": "Dance With Me",
+   "match": "dance with me",
+   "band": "Dance With Me -7 [band].mp3",
+   "voice": "Dance With Me -7 [voice].mp3"
+  },
+  "poas": {
+   "title": "Put On a Smile",
+   "match": "put on a smile",
+   "band": "Put On a Smile -7 [band].mp3",
+   "voice": "Put On a Smile -7 [voice].mp3"
+  }
+ },
+ "gauntlet": [
+  "dwm-v1",
+  "dwm-v2",
+  "dwm-climb",
+  "dwm-over"
+ ],
+ "more": [
+  "poas-v1",
+  "poas-peak1",
+  "poas-peak2",
+  "poas-peak3",
+  "poas-hold"
+ ],
+ "take": "dwm",
+ "drills": {
+  "dwm-v1": {
+   "song": "dwm",
+   "label": "Verse: land it, then park it",
+   "why": "The long note at the end is the job. Get on it and don't move.",
+   "start": 29.91,
+   "end": 33.83,
+   "from": 30.8,
+   "to": 33.3
+  },
+  "dwm-v2": {
+   "song": "dwm",
+   "label": "Verse: three long notes",
+   "why": "Start each note when he does. Late is a miss.",
+   "start": 42.68,
+   "end": 46.63,
+   "from": 43.6,
+   "to": 46.4
+  },
+  "dwm-climb": {
+   "song": "dwm",
+   "label": "The climb",
+   "why": "It starts higher than it feels. Come in on the note, not under it.",
+   "start": 64.32,
+   "end": 68.27,
+   "from": 65.2,
+   "to": 67.95
+  },
+  "dwm-over": {
+   "song": "dwm",
+   "label": "Pickup into the top note",
+   "why": "Hold the long one, breathe, then go get the top. The boxed note decides the rep.",
+   "start": 135.14,
+   "end": 143.03,
+   "from": 137.3,
+   "to": 141.6,
+   "focus": 141.0,
+   "top": true,
+   "hints": [
+    {
+     "from": 140.7,
+     "to": 141.5,
+     "min": 62,
+     "max": 74,
+     "note": true
+    }
+   ]
+  },
+  "poas-v1": {
+   "song": "poas",
+   "label": "Verse: one note, whole line",
+   "why": "One pitch all the way. Change the words, not the note.",
+   "start": 23.13,
+   "end": 29.82,
+   "from": 24.2,
+   "to": 27.75
+  },
+  "poas-peak1": {
+   "song": "poas",
+   "label": "Chorus peak, first time",
+   "why": "The boxed note is the peak. Land on top of it.",
+   "start": 58.14,
+   "end": 64.83,
+   "from": 59.25,
+   "to": 63.2,
+   "focus": 60.95,
+   "top": true
+  },
+  "poas-peak2": {
+   "song": "poas",
+   "label": "Chorus peak, second time",
+   "why": "Step up to the peak and come back down in tune.",
+   "start": 77.32,
+   "end": 84.01,
+   "from": 78.5,
+   "to": 82.05,
+   "focus": 80.05,
+   "top": true
+  },
+  "poas-peak3": {
+   "song": "poas",
+   "label": "Chorus peak, third time",
+   "why": "Same peak, later in the song, less air. Same note.",
+   "start": 141.48,
+   "end": 148.17,
+   "from": 142.6,
+   "to": 146.0,
+   "focus": 144.3,
+   "top": true
+  },
+  "poas-hold": {
+   "song": "poas",
+   "label": "The long hold",
+   "why": "Three short notes, then the hold. Arrive on time and stay level to the end.",
+   "start": 201.48,
+   "end": 211.51,
+   "from": 204.2,
+   "to": 209.95,
+   "focus": 208.6,
+   "top": true
+  }
+ }
+}

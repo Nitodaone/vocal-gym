@@ -299,7 +299,7 @@
   /* which note to listen for at phrase time t (-1 between phrases) */
   Listener.prototype.noteAt = function (t) {
     var ns = this.notes, pick = -1, i;
-    for (i = 0; i < ns.length; i++) { if (t >= ns[i].t0 - 0.12) pick = i; else break; }
+    for (i = 0; i < ns.length; i++) { if (t >= ns[i].t0 - 0.03) pick = i; else break; }
     if (pick >= 0 && t > ns[pick].t1 + 0.25) pick = (pick + 1 < ns.length && t >= ns[pick + 1].t0 - 0.35) ? pick + 1 : -1;
     if (pick < 0 && ns.length && t >= ns[0].t0 - 0.35 && t < ns[0].t0) pick = 0;
     return pick;

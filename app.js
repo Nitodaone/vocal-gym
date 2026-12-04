@@ -55,7 +55,7 @@ function matchFile(name) {
   for (const id in HW.songs) if (n.indexOf(HW.songs[id].match) >= 0) return { song: id, role };
   return null;
 }
-const label = id => (HW.drills[id] || {}).label || id;
+const label = id => (HW.drills[id] || (EX[id] && EX[id].d) || {}).label || id;
 function neededSongs() { const s = {}; (HW.gauntlet || []).forEach(id => { if (HW.drills[id]) s[HW.drills[id].song] = 1; }); if (HW.take) s[HW.take] = 1; return Object.keys(s); }
 function buildPlan() {
   const d = day();
@@ -103,7 +103,7 @@ async function ensureAudio() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error("This browser won't give a web page the mic. Open the link in Safari.");
   mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } });
   ensureCtx(); makeAnalyser();
-  AC.createMediaStreamSource(mic).connect(an);
+  const src = AC.createMediaStreamSource(mic); src.connect(an); try { startCapture(src); } catch (e) {}
 }
 function wake(on) { try { if (on && navigator.wakeLock) navigator.wakeLock.request("screen").then(l => { wakeL = l; }).catch(() => {}); else if (!on && wakeL) { wakeL.release(); wakeL = null; } } catch (e) {} }
 const lat = () => (SIM && !Q.loop) ? 0 : ((S.settings.output === "speaker" && S.settings.lat) ? S.settings.lat : 0.07) + (S.settings.offsetMs || 0) / 1000;
@@ -151,33 +151,111 @@ async function loadSongSlices(songId) {
   ids.forEach(id => { const q = part[id], vv = new Float32Array(Math.max(0, q.i1 - q.i0)); vv.set(V.subarray(Math.min(q.i0, V.length), Math.min(q.i1, V.length))); q.V = vv; slices[id] = q; });
   v = null;
 }
+/* ---------- piano: FluidR3 GM acoustic grand samples (CC BY 3.0), C3 to C5, pitch-corrected to the app's own ear ---------- */
+const PN = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"], pianoBuf = {};
+const PIANO_OFF = { 48: 12, 49: 11, 50: 10, 51: 7, 52: 7, 53: 6, 54: 6, 55: 10, 56: 10, 57: 10, 58: 10, 59: 12, 60: 11, 61: 11, 62: 10, 63: 21, 64: 21, 65: 22, 66: 20, 67: 5, 68: 5, 69: 5, 70: 5, 71: 18, 72: 19 };   // cents sharp, measured per sample
+const pianoClamp = m => { m = Math.round(m); while (m < 48) m += 12; while (m > 72) m -= 12; return m; };
+async function pianoLoad(midis) {
+  for (const m0 of midis) {
+    const m = pianoClamp(m0); if (pianoBuf[m]) continue;
+    const r = await fetch("piano/" + PN[m % 12] + (Math.floor(m / 12) - 1) + ".mp3"); if (!r.ok) throw new Error("Piano sound didn't load.");
+    const x = (await decode(await r.arrayBuffer())).getChannelData(0); let pk = 1e-6; for (let i = 0; i < x.length; i++) { const a = Math.abs(x[i]); if (a > pk) pk = a; }
+    const g = 0.6 / pk; for (let i = 0; i < x.length; i++) x[i] *= g;                // every sample at the same level
+    pianoBuf[m] = x;
+  }
+}
+/* mix one piano note into a mono array: starts at t seconds, held for dur, then released */
+function pianoAdd(dst, sr, m0, t, dur, gain) {
+  const m = pianoClamp(m0), src = pianoBuf[m]; if (!src) return;
+  const step = Math.pow(2, -(PIANO_OFF[m] || 0) / 1200), i0 = Math.round(t * sr), hold = Math.round(dur * sr), rel = Math.round(0.22 * sr), n = hold + rel;
+  for (let i = 0; i < n && i0 + i < dst.length; i++) {
+    const p = i * step, k = p | 0; if (k + 1 >= src.length) break;
+    const e = i < hold ? 1 : 1 - (i - hold) / rel;
+    if (i0 + i >= 0) dst[i0 + i] += (src[k] + (src[k + 1] - src[k]) * (p - k)) * e * gain;
+  }
+}
+const pianoMode = () => S.settings.piano || "off";
+
+/* ---------- exercises built on the phone: the piano calls, he answers. No song audio involved. ---------- */
+const EX = {};
+const defOf = id => HW.drills[id] || (EX[id] && EX[id].d);
+const mkNote = (t0, dur, midi) => ({ t0, t1: t0 + dur, dur, voiced: dur, midi, raw: midi, target: midi, graded: true, quick: dur < 0.25, name: VG.noteName(midi), steady: 1, loose: false, parts: null });
+function exHold(midi) {                                     // one note: land on it, hold it level
+  const id = "hold-" + midi, sr = AC.sampleRate, hold = 3, lead = 0.9, call = new Float32Array(Math.round(1.7 * sr)), resp = new Float32Array(Math.round((lead + hold + 0.5) * sr));
+  pianoAdd(call, sr, midi, 0.1, 1.3, 0.9);
+  EX[id] = { d: { ex: "hold", head: "Tune-up", label: "Match and hold " + VG.noteName(midi), why: "The piano gives it. Land on it and stay level.", clear: { wins: 1, of: 1 }, park: 3, top: midi >= 66 }, sl: { sr, callMono: call, respMono: resp, notes: [mkNote(lead, hold, midi)], focus: null, line: [] } };
+  return id;
+}
+function exScale(top) {                                     // five notes up and back; the top one is the point
+  const sr = AC.sampleRate, step = 0.36, pat = [0, 2, 4, 5, 7, 5, 4, 2, 0], base = top - 7, lead = 0.9, notes = [], times = []; let t = 0;
+  pat.forEach((p, i) => { const dur = i === 4 ? step * 2 : step; times.push([t, dur, base + p]); t += dur; });
+  const call = new Float32Array(Math.round((0.1 + t + 0.6) * sr)), resp = new Float32Array(Math.round((lead + t + 0.5) * sr));
+  times.forEach(q => { pianoAdd(call, sr, q[2], 0.1 + q[0], q[1] * 0.95, 0.8); notes.push(mkNote(lead + q[0], q[1] * 0.92, q[2])); });
+  EX.scale = { d: { ex: "scale", head: "Range", label: "Five up to " + VG.noteName(top), why: "Light, on mum or nay. The top note is the point.", ladder: true, top: true }, sl: { sr, callMono: call, respMono: resp, notes, focus: 4, line: [] } };
+  return "scale";
+}
+/* test hook: a steady tone that "sings" an exercise, optionally out of tune (?simcents=) */
+function simTone(s) {
+  const sr = s.sr, n = s.respMono.length, x = new Float32Array(n), dc = (+Q.simcents || 0) / 100;
+  s.notes.forEach(o => { const f = VG.midiToHz(o.target + dc); for (let i = Math.round(o.t0 * sr); i < Math.round(o.t1 * sr) && i < n; i++) { const t = i / sr; x[i] = 0.3 * (Math.sin(2 * Math.PI * f * t) + 0.5 * Math.sin(4 * Math.PI * f * t) + 0.25 * Math.sin(6 * Math.PI * f * t)); } });
+  const b = AC.createBuffer(1, n, sr); b.getChannelData(0).set(x); return b;
+}
+
 async function loadDrill(id) {
+  if (EX[id]) { const s = EX[id].sl; if (SIM && !s.sim) s.sim = simTone(s); return s; }
   const d = HW.drills[id];
   if (!slices[id] || slices[id].key !== d.start + "-" + d.end) await loadSongSlices(d.song);
   const sl = slices[id];
   if (!sl || !sl.L.length) throw new Error("That phrase is outside the audio file. Reload the right files.");
   if (!sl.notes) { await tick(); const p = VG.prepareDrill(sl.V, sl.sr, d); sl.notes = p.notes; sl.focus = p.focus; sl.line = p.line || []; }
   if (!sl.notes.some(n => n.graded)) throw new Error("Couldn't read the notes in this phrase. Check that the [voice] file is the right one.");
+  if (pianoMode() !== "off") { try { await pianoLoad(sl.notes.map(n => n.midi)); } catch (e) {} }
   if (SIM && !sl.sim) { const r = await fetch(SIM.replace("{id}", id)); sl.sim = r.ok ? await decode(await r.arrayBuffer()) : null; }
   return sl;
 }
-/* call = band + the original singer (phrase only). response = drums only on the speaker (keeps the mic clean), full band in headphones. */
+/* call = band + the original singer (phrase only), with the piano doubling or replacing him if switched on.
+   response = drums only on the speaker (keeps the mic clean), full band in headphones. Exercises bring their own. */
+const RATES = [1, 0.8, 0.6];
 function buffers() {
-  const sl = G.sl, d = G.d, rate = G.rate, key = rate + "|" + S.settings.output;
+  const sl = G.sl, d = G.d, rate = G.rate, key = rate + "|" + S.settings.output + "|" + pianoMode();
   if (G.bufKey === key) return G.buf;
-  let L = sl.L, R = sl.R, V = sl.V, notes = sl.notes;
-  if (rate !== 1) { if (!sl.slow) { sl.slow = VG.stretch([sl.L, sl.R, sl.V], sl.sr, rate); sl.slowNotes = VG.slowNotes(sl.notes, rate); } L = sl.slow[0]; R = sl.slow[1]; V = sl.slow[2]; notes = sl.slowNotes; }
-  const n = L.length, sr = sl.sr, call = AC.createBuffer(1, n, sr), resp = AC.createBuffer(1, n, sr), c = call.getChannelData(0), r = resp.getChannelData(0);
-  const f0 = ((d.from != null ? d.from - d.start : 0) - 0.12) / rate * sr, f1 = ((d.to != null ? d.to - d.start : d.end - d.start) + 0.10) / rate * sr, fin = 0.06 * sr, fout = 0.12 * sr;
-  const hp = S.settings.output === "headphones", edge = Math.round(0.006 * sr);
-  for (let i = 0; i < n; i++) {
-    const g = i < f0 ? 0 : i < f0 + fin ? (i - f0) / fin : i < f1 ? 1 : i < f1 + fout ? 1 - (i - f1) / fout : 0;
-    const e = i < edge ? i / edge : i > n - edge ? (n - i) / edge : 1, band = L[i] + R[i];
-    c[i] = clip((0.5 * band + 0.8 * V[i] * g) * e);
-    r[i] = clip((hp ? 0.6 * band : 0.65 * R[i]) * e);
+  const sr = sl.sr; let call, resp, notes = sl.notes;
+  if (sl.callMono) {
+    call = AC.createBuffer(1, sl.callMono.length, sr); call.getChannelData(0).set(sl.callMono);
+    resp = AC.createBuffer(1, sl.respMono.length, sr); resp.getChannelData(0).set(sl.respMono);
+  } else {
+    let L = sl.L, R = sl.R, V = sl.V;
+    if (rate !== 1) { sl.slowBy = sl.slowBy || {}; if (!sl.slowBy[rate]) sl.slowBy[rate] = { a: VG.stretch([sl.L, sl.R, sl.V], sr, rate), notes: VG.slowNotes(sl.notes, rate) }; L = sl.slowBy[rate].a[0]; R = sl.slowBy[rate].a[1]; V = sl.slowBy[rate].a[2]; notes = sl.slowBy[rate].notes; }
+    const n = L.length, pm = pianoMode(); let P = null;
+    if (pm !== "off") { P = new Float32Array(n); notes.forEach(o => pianoAdd(P, sr, o.midi, o.t0, o.dur, 0.7)); }
+    call = AC.createBuffer(1, n, sr); resp = AC.createBuffer(1, n, sr);
+    const c = call.getChannelData(0), r = resp.getChannelData(0);
+    const f0 = ((d.from != null ? d.from - d.start : 0) - 0.12) / rate * sr, f1 = ((d.to != null ? d.to - d.start : d.end - d.start) + 0.10) / rate * sr, fin = 0.06 * sr, fout = 0.12 * sr;
+    const hp = S.settings.output === "headphones", edge = Math.round(0.006 * sr), vg = pm === "only" ? 0 : 0.8;
+    for (let i = 0; i < n; i++) {
+      const g = i < f0 ? 0 : i < f0 + fin ? (i - f0) / fin : i < f1 ? 1 : i < f1 + fout ? 1 - (i - f1) / fout : 0;
+      const e = i < edge ? i / edge : i > n - edge ? (n - i) / edge : 1, band = L[i] + R[i];
+      c[i] = clip((0.5 * band + vg * V[i] * g + (P ? P[i] : 0)) * e);
+      r[i] = clip((hp ? 0.6 * band : 0.65 * R[i]) * e);
+    }
   }
-  G.bufKey = key; G.buf = { call, resp, notes, len: n / sr };
+  G.bufKey = key; G.buf = { call, resp, notes, len: resp.duration, callLen: call.duration };
   return G.buf;
+}
+
+/* ---------- hear it back: the mic is kept in a short loop so the last rep can be played next to the original ---------- */
+let ring = null, ringW = 0;
+function startCapture(node) {
+  if (ring || !AC.createScriptProcessor) return;
+  ring = new Float32Array(Math.round(AC.sampleRate * 24));
+  const sp = AC.createScriptProcessor(4096, 1, 1), z = AC.createGain(); z.gain.value = 0;
+  sp.onaudioprocess = e => { const x = e.inputBuffer.getChannelData(0); for (let i = 0; i < x.length; i++) { ring[ringW] = x[i]; if (++ringW >= ring.length) ringW = 0; } };
+  node.connect(sp); sp.connect(z); z.connect(AC.destination);
+}
+function lastSeconds(secs) {
+  const n = Math.min(ring.length, Math.round(secs * AC.sampleRate)), o = new Float32Array(n); let r = (ringW - n + ring.length) % ring.length;
+  for (let i = 0; i < n; i++) { o[i] = ring[r]; if (++r >= ring.length) r = 0; }
+  return o;
 }
 
 /* ---------- views ---------- */
@@ -205,9 +283,9 @@ function countdown(secs, onTick, onDone) {
 function viewHome() {
   stopAll();
   const d = day(), need = neededSongs(), missing = need.filter(s => !hasSong(s)), plan = buildPlan();
-  const order = ["warmup", "checkin", "gauntlet", "take", "cooldown", "done"], at = order.indexOf(d.step);
+  const order = ["warmup", "checkin", "tuneup", "gauntlet", "take", "cooldown", "done"], at = order.indexOf(d.step);
   const song = plan.length ? HW.songs[HW.drills[plan[0]].song].title : "";
-  const steps = [["Warm-up", (HW.warmupMinutes || 10) + " min"], ["Check-in", "10 sec"], ["Gauntlet", song + " · " + plan.length + (plan.length === 1 ? " phrase" : " phrases")], ["Today's take", "one full pass"], ["Cool-down", "2 min"]];
+  const steps = [["Warm-up", (HW.warmupMinutes || 10) + " min"], ["Check-in", "10 sec"], ["Tune-up", "piano · 3 min"], ["Gauntlet", song + " · " + plan.length + (plan.length === 1 ? " phrase" : " phrases")], ["Today's take", "one full pass"], ["Cool-down", "2 min"]];
   const dt = new Date().toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
   let h = '<h1>' + esc(dt) + '</h1><p class="coach">' + esc(coachLine()) + "</p>";
   if (missing.length) h += filesCard(need);
@@ -238,6 +316,7 @@ function goStep() {
   const d = day();
   if (d.step === "warmup") return viewWarmup();
   if (d.step === "checkin") return viewCheckin();
+  if (d.step === "tuneup") return viewTuneup();
   if (d.step === "gauntlet") return viewGate(runGauntlet);
   if (d.step === "take") return viewTake();
   if (d.step === "cooldown") return viewCooldown();
@@ -300,8 +379,8 @@ function viewCheckin() {
       if (!$("#micSay")) return;
       ms.textContent = "Got you on " + VG.noteName(heard.midi) + ". " + (l ? "Speaker delay " + Math.round(l * 1000) + " ms." : "Couldn't hear the ticks, using the default delay.");
     }
-    d.step = "gauntlet"; buildPlan(); save();
-    b.disabled = false; b.textContent = "START THE GAUNTLET"; b.onclick = () => { ensureCtx(); runGauntlet(); };
+    d.step = "tuneup"; buildPlan(); save();
+    b.disabled = false; b.textContent = "START THE TUNE-UP"; b.onclick = () => { ensureCtx(); viewTuneup(); };
   };
 }
 function humTest() {
@@ -360,48 +439,56 @@ function viewRest(o) {
 
 function startDrill(id, mode, onEnd) {
   stopAll();
-  const d = HW.drills[id], st = dstat(id), dd = day();
-  if (!dd.drills[id]) dd.drills[id] = { reps: 0, pass: 0, slow: 0, miss: {} };
-  G = { id, d, mode, onEnd, level: st.level, lv: VG.LEVELS[st.level - 1], log: dd.drills[id], hist: [], rate: 1, state: "loading", paused: false, sinceBreak: 0, failRun: 0, slowPass: 0, needle: 0, needleNote: -1, heardAt: 0 };
+  const d = defOf(id), st = dstat(id), dd = day(), bag = d.ex ? (dd.ex = dd.ex || {}) : dd.drills;
+  if (!bag[id]) bag[id] = { reps: 0, pass: 0, slow: 0, miss: {} };
+  G = { id, d, mode, onEnd, level: st.level, lv: VG.LEVELS[st.level - 1], log: bag[id], hist: [], rate: 1, state: "loading", paused: false, sinceBreak: 0, failRun: 0, slowPass: 0, needle: 0, needleNote: -1, heardAt: 0, tries: 0 };
+  G.blind = G.level >= 3;                                   // from Level 3 the needle and trace are hidden while he sings: ears first, result after
   viewDrill(); wake(true);
   loadDrill(id).then(sl => {
     if (!G || G.id !== id) return;
-    G.sl = sl; G.focus = sl.focus; G.state = "intro"; setPhase("call", "GET READY");
-    const first = !S.seenHow; if (first) { S.seenHow = true; save(); $("#verdict").textContent = "He sings it, you listen. Then the band comes back and it's you. Every yellow bar is a note you owe, runs included. Keep the needle in the green."; }
+    G.sl = sl; G.focus = sl.focus; setPhase("call", "GET READY");
+    const first = !S.seenHow && !d.ex; if (first) { S.seenHow = true; save(); $("#verdict").textContent = "He sings it, you listen. Then the band comes back and it's you. Every yellow bar is a note you owe, runs included. Keep the needle in the green."; }
     beginGap(FAST ? 0.1 : first ? 8 : 0.6); loop();
   }).catch(e => { if (!G || G.id !== id) return; setPhase("bad", "CAN'T LOAD"); $("#verdict").textContent = (e && e.message) || String(e); });
 }
 function viewDrill() {
-  const d = G.d, dd = day(), plan = dd.plan || [], pos = plan.indexOf(G.id), c = caps();
-  let h = '<div class="dsong">' + esc(HW.songs[d.song].title) + (G.mode === "gauntlet" && pos >= 0 ? " · " + (pos + 1) + " of " + plan.length : " · keep going") + "</div>";
-  h += '<div class="dlabel">' + esc(d.label) + '</div><div class="dmeta"><span>' + esc(G.lv.name.toUpperCase() + " · " + G.lv.say) + '</span><span class="dots" id="dots"></span></div>';
+  const d = G.d, dd = day(), plan = dd.plan || [], pos = plan.indexOf(G.id);
+  const head = d.ex ? d.head : HW.songs[d.song].title + (G.mode === "gauntlet" && pos >= 0 ? " · " + (pos + 1) + " of " + plan.length : " · keep going");
+  let h = '<div class="dsong">' + esc(head) + '</div><div class="dlabel">' + esc(d.label) + '</div><div class="dmeta"><span>' + esc(G.lv.name.toUpperCase() + " · " + G.lv.say + (G.blind ? " · ears only" : "")) + '</span><span class="dots" id="dots"></span></div>';
   h += '<div class="phase call" id="phase">LOADING</div><canvas id="lane"></canvas>';
   h += '<div class="tuner"><div class="tzone" id="tzone"></div><div class="tneedle" id="needle"></div></div><div class="tlabels"><span>FLAT</span><b id="tnote"></b><span>SHARP</span></div>';
-  h += '<div class="words" id="words"></div><div class="verdict" id="verdict">' + esc(d.why || "") + '</div><div class="gapbar"><i id="gapbar"></i></div>';
-  h += '<div class="ctrls"><button id="bPause">Pause</button><button id="bSlow">Slow</button><button id="bWords">Words</button><button id="bPark">Park it</button></div>';
-  h += '<div class="cap" id="cap"></div><button class="icon" id="bAuto" style="align-self:center;padding:10px"></button>';
+  h += '<div class="words" id="words"></div><div class="verdict" id="verdict">' + esc(d.why || "") + '</div><button class="icon" id="bHear" style="display:none;align-self:flex-start;padding:4px 0 8px">Hear yours, then the original</button><div class="gapbar"><i id="gapbar"></i></div>';
+  h += '<div class="ctrls"><button id="bPause">Pause</button><button id="bSlow">Slow</button><button id="bWords">' + (d.ex ? "Piano" : "Words") + '</button><button id="bPark">' + (d.ex ? "Skip" : "Park it") + "</button></div>";
+  h += '<div class="cap" id="cap"></div><button class="icon" id="bAuto" style="align-self:center;padding:8px"></button>' + (d.ex ? "" : '<button class="icon" id="bPiano" style="align-self:center;padding:4px 8px"></button>');
   render(h);
   const z = $("#tzone"); z.style.left = (50 - G.lv.stayCents / 2) + "%"; z.style.width = G.lv.stayCents + "%";
-  $("#words").textContent = wordsFor(G.id);
+  $("#words").textContent = d.ex ? "" : wordsFor(G.id);
   $("#bPause").onclick = () => {
     if (G.wait && !G.paused) { ensureCtx(); G.wait = false; G.shown = null; G.gapLen = 2 * CNT; G.gapEnd = performance.now() + G.gapLen * 1000; const b = $("#bPause"); b.textContent = "Pause"; b.classList.remove("go"); return; }
     pauseDrill(!G.paused);
   };
   $("#bAuto").onclick = () => { S.settings.auto = !autoOn(); save(); autoLabel(); if (autoOn() && G.wait && !G.paused) $("#bPause").onclick(); };
   autoLabel();
-  $("#bSlow").onclick = () => { G.manualSlow = true; setRate(G.rate === 1 ? SLOW : 1, true); };
-  $("#bWords").onclick = () => { pauseDrill(true); sheetWords(G.id); };
+  if (d.ex) { $("#bSlow").disabled = true; $("#bWords").onclick = () => { if (G.buf && G.state === "gap") { ensureCtx(); killSrc(); G.srcs = [play(G.buf.call, AC.currentTime + 0.05)]; } }; }
+  else {
+    $("#bSlow").onclick = () => { G.manualSlow = true; setRate(RATES[(RATES.indexOf(G.rate) + 1) % RATES.length]); };
+    $("#bWords").onclick = () => { pauseDrill(true); sheetWords(G.id); };
+    const pl = () => { $("#bPiano").textContent = "Piano in the call: " + ({ off: "off", with: "with him", only: "instead of him" })[pianoMode()] + ". Change"; };
+    $("#bPiano").onclick = async () => { S.settings.piano = ({ off: "with", with: "only", only: "off" })[pianoMode()]; save(); pl(); if (pianoMode() !== "off" && G.sl) { try { await pianoLoad(G.sl.notes.map(n => n.midi)); } catch (e) { toast("Piano sound didn't load."); } } };
+    pl();
+  }
+  $("#bHear").onclick = playAB;
   let armed = 0;
-  $("#bPark").onclick = () => { if (Date.now() - armed < 3000) return endDrill("parked"); armed = Date.now(); $("#bPark").textContent = "Sure?"; setTimeout(() => { const b = $("#bPark"); if (b) b.textContent = "Park it"; }, 3000); };
+  $("#bPark").onclick = () => { if (d.ex || Date.now() - armed < 3000) return endDrill("parked"); armed = Date.now(); $("#bPark").textContent = "Sure?"; setTimeout(() => { const b = $("#bPark"); if (b) b.textContent = "Park it"; }, 3000); };
   dots(); capLine();
 }
 function autoLabel() { const b = $("#bAuto"); if (b) b.textContent = autoOn() ? "Reps start on their own. Switch to tap" : "Reps start when you tap GO. Switch to auto"; }
-function capLine() { const e = $("#cap"), d = day(), c = caps(); if (e) e.textContent = "Reps today " + d.reps + " of " + c.reps + (G && G.d.top ? " · top-note reps " + d.topReps + " of " + c.topReps : ""); }
-function dots() { const e = $("#dots"); if (!e || !G) return; const h5 = G.hist.slice(-5); let s = ""; for (let i = 0; i < 5; i++) s += '<i class="' + (h5[i] == null ? "" : h5[i] ? "p" : "f") + '"></i>'; e.innerHTML = s; }
+function capLine() { const e = $("#cap"), d = day(), c = caps(); if (e) e.textContent = G && G.d.ex ? "" : "Reps today " + d.reps + " of " + c.reps + (G && G.d.top ? " · top-note reps " + d.topReps + " of " + c.topReps : ""); }
+function dots() { const e = $("#dots"); if (!e || !G) return; if (G.d.ex) { e.innerHTML = ""; return; } const h5 = G.hist.slice(-5); let s = ""; for (let i = 0; i < 5; i++) s += '<i class="' + (h5[i] == null ? "" : h5[i] ? "p" : "f") + '"></i>'; e.innerHTML = s; }
 function setPhase(cls, txt) { const p = $("#phase"); if (p) { p.className = "phase " + cls; p.textContent = txt; } }
 function wordsFor(id) {
   if (S.words[id]) return S.words[id];
-  const d = HW.drills[id], l = S.lrc[d.song]; if (!l) return "";
+  const d = HW.drills[id]; if (!d) return ""; const l = S.lrc[d.song]; if (!l) return "";
   return l.filter(x => x[0] >= (d.from || d.start) - 1 && x[0] <= (d.to || d.end)).map(x => x[1]).join(" / ");
 }
 function sheetWords(id) {
@@ -428,32 +515,33 @@ function pauseDrill(p) {
   if (p) { killSrc(); G.rep = null; G.state = "gap"; G.wait = false; setPhase("call", "PAUSED"); }
   else { ensureCtx(); setPhase("call", "GET READY"); beginGap(0.2); }
 }
-function setRate(rate, manual) {
+function setRate(rate) {
   if (!G || G.rate === rate) return;
-  killSrc(); G.rep = null; G.rate = rate; G.state = "gap"; G.last = null; G.lastFrames = null;
-  const b = $("#bSlow"); if (b) b.classList.toggle("on", rate !== 1);
-  setPhase("call", rate === 1 ? "FULL SPEED" : "SLOWING IT DOWN");
+  killSrc(); G.rep = null; G.rate = rate; G.last = null; G.lastFrames = null; G.failRun = 0; G.slowPass = 0;
+  const b = $("#bSlow"); if (b) { b.classList.toggle("on", rate !== 1); b.textContent = rate === 1 ? "Slow" : Math.round(rate * 100) + "%"; }
+  setPhase("call", rate === 1 ? "FULL SPEED" : Math.round(rate * 100) + "% SPEED");
   beginGap(1.2);
-  if (rate !== 1 && !G.sl.slow) setTimeout(() => { if (G) try { G.bufKey = null; buffers(); } catch (e) {} }, 60);   // stretch while the banner shows
+  if (rate !== 1) setTimeout(() => { if (G) try { buffers(); } catch (e) {} }, 60);            // stretch while the banner shows
 }
 function nextRep() {
   if (!G || G.paused) return;
   ensureCtx();
   if (AC.state !== "running") { G.paused = true; setPhase("call", "TAP RESUME"); const b = $("#bPause"); if (b) { b.textContent = "Resume"; b.classList.add("on"); } return; }
   const b = buffers(), t0 = AC.currentTime + 0.2;
-  G.srcs = [play(b.call, t0), play(b.resp, t0 + b.len)];
-  if (SIM && G.sl.sim && an) G.srcs.push(play(G.sl.sim, t0 + b.len, LOOP || an));
-  G.rep = { t0, len: b.len, notes: b.notes, L: new VG.Listener(AC.sampleRate, b.notes), phase: "" };
+  G.srcs = [play(b.call, t0), play(b.resp, t0 + b.callLen)];
+  if (SIM && G.sl.sim && an) G.srcs.push(play(G.sl.sim, t0 + b.callLen, LOOP || an));
+  G.rep = { t0, callLen: b.callLen, len: b.len, notes: b.notes, L: new VG.Listener(AC.sampleRate, b.notes), phase: "" };
   G.state = "rep"; G.last = null; G.lastFrames = null; G.needleNote = -1; G.wait = false; G.shown = null;
   const pb = $("#bPause"); if (pb) { pb.textContent = "Pause"; pb.classList.remove("go"); }
-  const v = $("#verdict"); if (v) v.textContent = ""; const gb = $("#gapbar"); if (gb) gb.style.width = "0";
+  const v = $("#verdict"); if (v) v.textContent = ""; const gb = $("#gapbar"); if (gb) gb.style.width = "0"; const hb = $("#bHear"); if (hb) hb.style.display = "none";
 }
 function hear(rep, now) {
   if (!an) return;
   an.getFloatTimeDomainData(anBuf);
-  const need = rep.L.det.need, tp = now - need / 2 / AC.sampleRate - (rep.t0 + rep.len) - lat();
+  const need = rep.L.det.need, tp = now - need / 2 / AC.sampleRate - (rep.t0 + rep.callLen) - lat();
   const r = rep.L.hear(anBuf, anBuf.length - need, tp), i = rep.L.noteAt(tp), nt = i >= 0 ? rep.notes[i] : null, nd = $("#needle"), tn = $("#tnote");
   if (!nd) return;
+  if (G.blind) { tn.textContent = nt ? nt.name : ""; return; }
   if (r && nt) {
     const c = Math.max(-100, Math.min(100, VG.foldCents(r.midi, nt.target)));
     G.needle = (G.needleNote !== i || now - G.heardAt > 0.25) ? c : G.needle + (c - G.needle) * 0.14;     // a slow, broad needle
@@ -462,44 +550,83 @@ function hear(rep, now) {
     const a = Math.round(Math.abs(G.needle)); tn.textContent = nt.name + (a <= 8 ? " · on it" : G.needle < 0 ? " · " + a + " flat" : " · " + a + " sharp");
   } else if (now - G.heardAt > 0.3) { nd.className = "tneedle"; tn.textContent = nt ? nt.name : ""; }
 }
+/* keep his last rep so he can hear it next to the original */
+function grabMine(rep) {
+  G.mine = null;
+  if (!ring || SIM) return;
+  const x = lastSeconds(rep.len + 0.3); let pk = 0; for (let i = 0; i < x.length; i++) { const a = Math.abs(x[i]); if (a > pk) pk = a; }
+  if (pk < 0.01) return;
+  const g = Math.min(8, 0.8 / pk), buf = AC.createBuffer(1, x.length, AC.sampleRate), o = buf.getChannelData(0); for (let i = 0; i < x.length; i++) o[i] = x[i] * g;
+  G.mine = buf; const b = $("#bHear"); if (b) b.style.display = "";
+}
+function playAB() {
+  if (!G || !G.mine || !G.buf || G.state !== "gap" || G.paused) return;
+  ensureCtx(); killSrc(); const t0 = AC.currentTime + 0.15, a = G.mine.duration;
+  G.srcs = [play(G.mine, t0), play(G.buf.call, t0 + a + 0.25)];
+  G.state = "ab"; G.wait = false; G.ab = { t0, mid: t0 + a + 0.1, end: t0 + a + 0.25 + G.buf.callLen + 0.2, was: [$("#phase").className, $("#phase").textContent] };
+}
 function finishRep() {
   const rep = G.rep; killSrc(); G.rep = null;
   const grid = VG.toGrid(rep.L.frames, 0.02, 0, rep.len + 0.3), g = VG.gradeRep(rep.notes, grid, Object.assign({ focus: G.focus }, G.lv));
-  const d = day(), full = G.rate === 1;
-  G.last = g; G.lastFrames = rep.L.frames; G.log.reps++; d.reps++; if (G.d.top) d.topReps++;
-  if (full) { G.hist.push(g.pass); if (g.pass) G.log.pass++; G.failRun = g.pass ? 0 : G.failRun + 1; } else { G.log.slow++; G.slowPass = g.pass ? G.slowPass + 1 : 0; }
-  g.notes.forEach(r => { if (r.graded && !r.ok) { const k = r.name + " " + r.why; G.log.miss[k] = (G.log.miss[k] || 0) + 1; } });
-  save(); dots(); capLine();
+  const d = day(), full = G.rate === 1, ex = !!G.d.ex;
+  G.last = g; G.lastFrames = rep.L.frames; G.log.reps++; G.tries++;
+  if (!ex) { d.reps++; if (G.d.top) d.topReps++; }
+  if (full) { G.hist.push(g.pass); if (g.pass) G.log.pass++; } else G.log.slow++;
+  G.failRun = g.pass ? 0 : G.failRun + 1; G.slowPass = (!full && g.pass) ? G.slowPass + 1 : 0;
+  g.notes.forEach((r, i) => {
+    if (!r.graded) return;
+    if (!r.ok) { const k = r.name + " " + r.why; G.log.miss[k] = (G.log.miss[k] || 0) + 1; }
+    if (!rep.notes[i].quick && r.cents != null) { G.log.cs = (G.log.cs || 0) + Math.abs(r.cents); G.log.cn = (G.log.cn || 0) + 1; }   // average miss on held notes, for the progress chart
+  });
+  grabMine(rep); save(); dots(); capLine();
   const nd = $("#needle"); if (nd) nd.className = "tneedle";
   setPhase(g.pass ? "good" : "bad", g.pass ? (full ? "YES" : "YES, SLOW") : "NO");
   let msg = VG.verdict(g, G.focus);
-  const last5 = G.hist.slice(-5), wins = last5.filter(Boolean).length, c = caps();
-  if (full && last5.length >= 4 && wins >= 4) return endDrill("cleared");
-  if (G.log.reps >= PARK) return endDrill("parked");
-  if (d.reps >= c.reps || (G.d.top && d.topReps >= c.topReps)) return endDrill("capped");
+  if (G.d.ladder) return ladderStep(g, msg);
+  const need = G.d.clear || { wins: 4, of: 5 }, last = G.hist.slice(-need.of), wins = last.filter(Boolean).length, c = caps(), ri = RATES.indexOf(G.rate);
+  if (full && wins >= need.wins) return endDrill("cleared");
+  if ((ex ? G.tries : G.log.reps) >= (G.d.park || PARK)) return endDrill("parked");
+  if (!ex && (d.reps >= c.reps || (G.d.top && d.topReps >= c.topReps))) return endDrill("capped");
   let gap = g.pass ? 1.2 : 2.2;
-  if (full && G.failRun >= 3 && !G.manualSlow) { G.failRun = 0; $("#verdict").textContent = msg; return setRateSoon(SLOW, msg); }
-  if (!full && G.slowPass >= 2 && !G.manualSlow) { G.slowPass = 0; return setRateSoon(1, msg); }
-  if (full) msg += "  " + wins + " of the last " + last5.length + ". Need 4 of 5.";
-  G.sinceBreak++; if (G.sinceBreak >= 4) { G.sinceBreak = 0; gap = 13; msg += "  Breathe. Sip."; }
+  if (!ex && !G.manualSlow) {                               // three misses in a row: slow it down a notch. Two clean ones slow: back up a notch.
+    if (G.failRun >= 3 && ri < RATES.length - 1) return setRateSoon(RATES[ri + 1], msg);
+    if (G.slowPass >= 2 && ri > 0) return setRateSoon(RATES[ri - 1], msg);
+  }
+  if (full && !ex) msg += "  " + wins + " of the last " + last.length + ". Need " + need.wins + " of " + need.of + ".";
+  G.sinceBreak++; if (!ex && G.sinceBreak >= 4) { G.sinceBreak = 0; gap = 13; msg += "  Breathe. Sip."; }
   const v = $("#verdict"); if (v) v.textContent = msg;
   beginGap(FAST ? 0.1 : gap);
 }
 function setRateSoon(rate, msg) { G.state = "gap"; G.wait = false; G.gapLen = 2.4; G.gapEnd = performance.now() + 1e9; const v = $("#verdict"); if (v) v.textContent = msg; setTimeout(() => { if (G && !G.paused) setRate(rate); }, FAST ? 200 : 2000); }
+/* range step-ups: a clean pattern moves it up a half step; two misses at one height ends it */
+function ladderStep(g, msg) {
+  const L = G.lad, v = $("#verdict");
+  if (g.pass) { L.best = L.top; L.fails = 0; L.top++; } else L.fails++;
+  if (L.fails >= 2 || L.top > L.max) {
+    if (L.best != null) { S.range = S.range || { hist: [] }; S.range.best = Math.max(S.range.best || 0, L.best); S.range.hist.push([dayKey(), L.best]); S.range.hist = S.range.hist.slice(-90); }
+    day().rangeTop = L.best; save(); return endDrill("ladder");
+  }
+  if (g.pass) { exScale(L.top); G.sl = EX.scale.sl; if (SIM) G.sl.sim = simTone(G.sl); G.d = EX.scale.d; G.focus = G.sl.focus; G.bufKey = null; const dl = $(".dlabel"); if (dl) dl.textContent = G.d.label; msg = "Clean. Up a half step."; }
+  if (v) v.textContent = msg;
+  beginGap(FAST ? 0.1 : g.pass ? 0.4 : 1.6);
+}
 function endDrill(kind) {
   if (!G) return;
   killSrc(); cancelAnimationFrame(raf); G.state = "over";
-  const st = dstat(G.id), k = dayKey(), fn = G.onEnd, lvl = G.level;
+  const st = dstat(G.id), k = dayKey(), fn = G.onEnd, lvl = G.level, ex = G.d.ex;
   if (kind === "cleared") { if (st.cleared.indexOf(k) < 0) st.cleared.push(k); G.log.cleared = lvl; if (st.level < 4 && st.level === lvl) st.level++; }
   if (kind === "parked") { if (st.parked.indexOf(k) < 0) st.parked.push(k); G.log.parked = true; }
   save(); drawLane(0);
   const o = document.createElement("div"); o.className = "overlay";
-  const t1 = kind === "cleared" ? "CLEARED" : kind === "parked" ? "PARKED" : "CAPPED";
-  const t2 = kind === "cleared" ? "4 of 5 at " + G.lv.name + ". Next time it's " + (lvl < 4 ? VG.LEVELS[lvl].name + ": " + VG.LEVELS[lvl].say.toLowerCase() + "." : "the same bar. Hold it.") : kind === "parked" ? "It didn't go today. It comes back first tomorrow." : "That's the rep cap for today.";
-  o.innerHTML = '<div class="o1" style="color:' + (kind === "cleared" ? "var(--good)" : "var(--ink)") + '">' + t1 + '</div><div class="o2">' + esc(t2) + "</div>";
+  let t1 = kind === "cleared" ? "CLEARED" : kind === "parked" ? "PARKED" : "CAPPED";
+  let t2 = kind === "cleared" ? need45() + " at " + G.lv.name + ". Next time it's " + (lvl < 4 ? VG.LEVELS[lvl].name + ": " + VG.LEVELS[lvl].say.toLowerCase() + "." : "the same bar. Hold it.") : kind === "parked" ? "It didn't go today. It comes back first tomorrow." : "That's the rep cap for today.";
+  if (ex === "hold") { t1 = kind === "cleared" ? "HELD" : "NEXT"; t2 = kind === "cleared" ? "" : "That one didn't settle. Moving on."; }
+  if (kind === "ladder") { const b = G.lad.best; t1 = b != null ? VG.noteName(b) : "NOT TODAY"; t2 = b != null ? "Top of the clean ones today." + (S.range && S.range.best === b ? " That's your best on record." : "") : "No clean pattern. Leave the top alone today."; }
+  o.innerHTML = '<div class="o1" style="color:' + (kind === "cleared" || (kind === "ladder" && G.lad.best != null) ? "var(--good)" : "var(--ink)") + '">' + t1 + '</div><div class="o2">' + esc(t2) + "</div>";
   document.body.appendChild(o);
-  setTimeout(() => { o.remove(); wake(false); G = null; fn && fn(kind); }, FAST ? 300 : 2200);
+  setTimeout(() => { o.remove(); wake(false); G = null; fn && fn(kind); }, FAST ? 300 : ex === "hold" ? 1100 : 2200);
 }
+function need45() { const n = (G && G.d.clear) || { wins: 4, of: 5 }; return n.wins + " of " + n.of; }
 function loop() {
   cancelAnimationFrame(raf);
   const step = () => {
@@ -508,14 +635,17 @@ function loop() {
     const now = AC ? AC.currentTime : 0;
     if (G.state === "rep" && G.rep) {
       const rep = G.rep, tr = now - rep.t0;
-      if (tr >= 2 * rep.len + 0.3) { finishRep(); if (!G || G.state === "over") return; }
-      else if (tr >= rep.len) {
+      if (tr >= rep.callLen + rep.len + 0.3) { finishRep(); if (!G || G.state === "over") return; }
+      else if (tr >= rep.callLen) {
         if (rep.phase !== "resp") { rep.phase = "resp"; setPhase("resp", "YOUR TURN"); }
-        if (!rep.sing && rep.notes.length && tr - rep.len >= rep.notes[0].t0 - 0.12) { rep.sing = true; setPhase("resp", "SING"); }
+        if (!rep.sing && rep.notes.length && tr - rep.callLen >= rep.notes[0].t0 - 0.12) { rep.sing = true; setPhase("resp", "SING"); }
         hear(rep, now);
       }
       else if (tr >= 0 && rep.phase !== "call") { rep.phase = "call"; setPhase("call", "LISTEN"); }
-    } else if ((G.state === "gap" || G.state === "intro") && !G.paused) {
+    } else if (G.state === "ab") {
+      const p = $("#phase"), w = now < G.ab.mid ? "YOU" : "THE ORIGINAL"; if (p && p.textContent !== w) setPhase("call", w);
+      if (now >= G.ab.end) { killSrc(); setPhase(G.ab.was[0].replace("phase ", ""), G.ab.was[1]); beginGap(0.2); }
+    } else if (G.state === "gap" && !G.paused) {
       const left = G.gapEnd - performance.now(), bar = $("#gapbar");
       if (bar && left < 1e8) bar.style.width = Math.max(0, Math.min(100, 100 * (1 - left / (G.gapLen * 1000)))) + "%";
       if (left < 1e8 && left <= 3 * CNT * 1000 && left > 0) { const nn = Math.max(1, Math.ceil(left / 1000 / CNT)); if (G.shown !== nn) { G.shown = nn; setPhase("count", String(nn)); } }
@@ -532,14 +662,15 @@ function drawLane(now) {
   const k = window.devicePixelRatio || 1, W = Math.round(c.clientWidth * k), H = Math.round(c.clientHeight * k);
   if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
   const x = c.getContext("2d"); x.clearRect(0, 0, W, H);
-  const b = G.buf, notes = b ? b.notes : G.sl.notes, len = b ? b.len : (G.d.end - G.d.start);
+  const b = G.buf, notes = b ? b.notes : G.sl.notes, len = b ? b.len : (G.d.end - G.d.start) || 4;
   let lo = 1e9, hi = -1e9; notes.forEach(n => { lo = Math.min(lo, n.midi); hi = Math.max(hi, n.midi); }); lo -= 3.5; hi += 3.5;
   const semi = H / (hi - lo), Y = m => H - (m - lo) * semi;
-  const rep = G.rep, live = G.state === "rep" && !!rep, tr = live ? now - rep.t0 : 0, inResp = live && tr >= rep.len, tp = live ? (inResp ? tr - rep.len : tr) : 0;
+  const rep = G.rep, inRep = G.state === "rep" && !!rep, tr = inRep ? now - rep.t0 : 0, inResp = inRep && tr >= rep.callLen;
+  const live = inRep && (inResp || !G.sl.callMono), tp = live ? (inResp ? tr - rep.callLen : tr) : 0;       // an exercise's call is the piano alone: show the whole thing while it plays
   const pps = live ? W / 4.2 : W / (len + 0.3), x0 = live ? W * 0.3 : 0.15 * pps, X = t => live ? x0 + (t - tp) * pps : x0 + t * pps;
   x.lineWidth = k; x.strokeStyle = "#242428"; x.fillStyle = "#77736a"; x.font = "600 " + (11 * k) + "px -apple-system, Helvetica, Arial"; x.textBaseline = "middle";
   const seen = {};
-  notes.forEach(n => { if (seen[n.midi] || !n.graded) return; seen[n.midi] = 1; const y = Math.round(Y(n.midi)) + 0.5; x.beginPath(); x.moveTo(0, y); x.lineTo(W, y); x.stroke(); x.fillText(n.name, 6 * k, y - 9 * k); });
+  notes.forEach(n => { if (seen[n.midi] || !n.graded || n.quick) return; seen[n.midi] = 1; const y = Math.round(Y(n.midi)) + 0.5; x.beginPath(); x.moveTo(0, y); x.lineTo(W, y); x.stroke(); x.fillText(n.name, 6 * k, y - 9 * k); });
   const res = (!live && G.last) ? G.last.notes : null, sc = G.lv.stayCents / 100 * semi, line = G.sl.line || [], rate = G.rate || 1;
   if (line.length) {                                           // the original singer's pitch, every slide and quick note
     x.strokeStyle = "rgba(255,207,51,0.42)"; x.lineWidth = 1.6 * k; x.lineJoin = "round"; x.beginPath(); let pen = false, pt = -9;
@@ -555,7 +686,7 @@ function drawLane(now) {
     if (G.focus === i && !r) { x.strokeStyle = "#f4f1ea"; x.lineWidth = 1.5 * k; rr(x, xa - 2 * k, y - hgt / 2 - 2 * k, w + 4 * k, hgt + 4 * k, Math.min(hgt / 2 + 2 * k, 7 * k)); x.stroke(); }
     if (r && !r.ok) { x.fillStyle = "#ff5d4d"; x.fillText(r.why, Math.min(xa, W - 60 * k), y - hgt / 2 - 10 * k); }
   });
-  const fr = live ? (inResp ? rep.L.frames : []) : (G.lastFrames || []);
+  const fr = inRep ? ((inResp && !G.blind) ? rep.L.frames : []) : (G.lastFrames || []);
   for (let j = 0; j < fr.length; j++) {
     const f = fr[j], nt = f.note >= 0 ? notes[f.note] : null, px = X(f.t); if (px < 0 || px > W) continue;
     let m = f.midi, on = false;
@@ -563,6 +694,59 @@ function drawLane(now) {
     x.fillStyle = on ? "#f4f1ea" : "#ffa23a"; x.beginPath(); x.arc(px, Y(m), 2.3 * k, 0, 6.2832); x.fill();
   }
   if (live) { x.strokeStyle = inResp ? "#ffcf33" : "#77736a"; x.lineWidth = 2 * k; x.beginPath(); x.moveTo(x0, 0); x.lineTo(x0, H); x.stroke(); }
+}
+
+/* ---------- tune-up: the bridge between warming up and singing the song ---------- */
+async function tuneNotes() {                                // the held notes of today's phrases, low to high, six at most
+  const seen = {}, d = day();
+  for (const id of buildPlan()) { try { const sl = await loadDrill(id); sl.notes.forEach(n => { if (n.graded && !n.quick) seen[n.midi] = (seen[n.midi] || 0) + n.dur; }); } catch (e) {} }
+  let ms = Object.keys(seen).map(Number).sort((a, b) => a - b);
+  if (d.throat === "scratchy" || d.noTop) ms = ms.filter(m => m < 66);
+  while (ms.length > 6) { let k = 1, best = 1e9; for (let i = 1; i < ms.length - 1; i++) if (seen[ms[i]] < best) { best = seen[ms[i]]; k = i; } ms.splice(k, 1); }
+  if (!ms.length) ms = [55, 57, 59, 62];
+  return ms;
+}
+function viewTuneup() {
+  stopAll();
+  const d = day();
+  render('<h1>Tune-up</h1><p class="coach">The notes from today\'s phrases, low to high. The piano gives one. You match it and hold it level for three seconds.</p><p class="sub" id="tsay">Three tries a note, then it moves on.</p><div class="spacer"></div><button class="btn" id="go">' + (d.tune && d.tune.i ? "RESUME" : "START") + '</button><button class="btn ghost" id="skip">Skip to the phrases</button>');
+  $("#skip").onclick = () => { d.step = "gauntlet"; save(); ensureCtx(); viewGate(runGauntlet); };
+  $("#go").onclick = async () => {
+    const b = $("#go"); b.disabled = true; $("#tsay").textContent = "Reading today's notes.";
+    try { await ensureAudio(); if (!d.tune || d.tune.i >= d.tune.notes.length) d.tune = { notes: await tuneNotes(), i: 0, held: 0 }; await pianoLoad(d.tune.notes); save(); runTune(); }
+    catch (e) { b.disabled = false; const t = $("#tsay"); if (t) t.textContent = micError(e); }
+  };
+}
+function runTune() {
+  const t = day().tune;
+  if (!t || t.i >= t.notes.length) return viewTuneDone();
+  startDrill(exHold(t.notes[t.i]), "tune", kind => { if (kind === "cleared") t.held++; t.i++; save(); runTune(); });
+}
+function viewTuneDone() {
+  stopAll();
+  const d = day(), t = d.tune || { notes: [], held: 0 }, can = d.throat === "good" && !d.noTop && d.rangeTop === undefined;
+  let h = "<h1>Tuned.</h1><p class=\"coach\">" + t.held + " of " + t.notes.length + " held." + (d.rangeTop != null ? " Range today topped at " + VG.noteName(d.rangeTop) + "." : "") + "</p>";
+  h += '<div class="spacer"></div><button class="btn" id="go">START THE GAUNTLET</button>' + (can ? '<button class="btn ghost" id="range">Range step-ups first (optional, 2 min)</button>' : "");
+  render(h);
+  $("#go").onclick = () => { d.step = "gauntlet"; save(); ensureCtx(); viewGate(runGauntlet); };
+  if (can) $("#range").onclick = viewRange;
+}
+function viewRange() {
+  stopAll();
+  const best = (S.range && S.range.best) || null, cap = Math.min(71, (best || 67) + 1);
+  let h = '<h1>Range</h1><p class="coach">Five notes up and back down, on "mum" or "nay". Each clean one moves it up a half step. Two misses at one height and it stops.</p>';
+  h += '<ul class="steps"><li><span class="t">Go lighter as you go up. Louder is not higher.</span></li><li><span class="t">Past F4, shade the vowel: "ah" toward "uh", "ee" toward "ih".</span></li><li><span class="t">If the top feels stuck, run the same pattern on a lip trill first.</span></li></ul>';
+  h += '<p class="sub" style="margin-top:12px">' + (best ? "Best on record: " + VG.noteName(best) + ". " : "") + "Today it stops at " + VG.noteName(cap) + ", one half step past your best. No hero notes.</p>";
+  h += '<div class="spacer"></div><button class="btn" id="go">START</button><button class="btn ghost" id="back">Back</button>';
+  render(h);
+  $("#back").onclick = viewTuneDone;
+  $("#go").onclick = async () => {
+    const b = $("#go"); b.disabled = true;
+    try {
+      await ensureAudio(); const top = Math.max(60, (best || 67) - 5), ms = []; for (let m = top - 7; m <= cap; m++) ms.push(m); await pianoLoad(ms);
+      startDrill(exScale(top), "range", () => viewTuneDone()); G.lad = { top, max: cap, best: null, fails: 0 };
+    } catch (e) { b.disabled = false; toast(micError(e), 5000); }
+  };
 }
 
 /* ---------- today's take: the full song with the band, recorded for scoring ---------- */
@@ -670,16 +854,18 @@ function viewSettings() {
   let h = '<header class="bar"><span class="brand">SETTINGS</span><button class="icon" id="close">Close</button></header>';
   h += '<h2>Sound comes out of</h2><div class="seg" id="outp">' + [["speaker", "Phone speaker"], ["headphones", "Wired headphones"]].map(t => '<button data-v="' + t[0] + '" class="' + (S.settings.output === t[0] ? "on" : "") + '">' + t[1] + "</button>").join("") + "</div>";
   h += '<h2>Each rep starts</h2><div class="seg" id="autop"><button data-v="1" class="' + (autoOn() ? "on" : "") + '">On its own, after 3-2-1</button><button data-v="0" class="' + (autoOn() ? "" : "on") + '">When I tap GO</button></div>';
+  h += '<h2>Piano in the call</h2><div class="seg" id="pianop">' + [["off", "Off"], ["with", "With him"], ["only", "Instead of him"]].map(t => '<button data-v="' + t[0] + '" class="' + (pianoMode() === t[0] ? "on" : "") + '">' + t[1] + "</button>").join("") + "</div>";
   h += '<h2>Timing</h2><div class="kv"><span>Speaker delay (measured at check-in)</span><span>' + (S.settings.lat ? Math.round(S.settings.lat * 1000) + " ms" : "default 70 ms") + '</span></div><div class="kv"><span>If it calls you late when you weren\'t</span><span><button class="icon" id="om">-10</button> <b id="ov">' + (S.settings.offsetMs || 0) + ' ms</b> <button class="icon" id="op">+10</button></span></div>';
   h += '<h2>Warm-up link</h2><input type="url" id="wurl" value="' + esc(S.settings.warmupUrl) + '" placeholder="https://youtu.be/...">';
   h += filesCard(songs);
   h += '<h2>Synced words (optional)</h2><p class="sub">Load a .lrc file for a song and each phrase shows its own lines. Stays on this phone.</p>' + songs.map(id => '<label class="btn small ghost">' + esc(HW.songs[id].title) + (S.lrc[id] ? " · loaded" : "") + '<input type="file" accept=".lrc,.txt,text/plain" data-song="' + id + '" class="lrc vh"></label>').join("");
   h += '<h2>Trouble</h2><button class="btn small ghost" id="dbg">Copy debug info</button><button class="btn small ghost" id="rst">Restart today</button>';
-  h += '<p class="sub" style="margin-top:18px">Plan dated ' + esc(HW.date || "?") + ". Audio, recordings, scores and words never leave this phone unless you send them.</p>";
+  h += '<p class="sub" style="margin-top:18px">Plan dated ' + esc(HW.date || "?") + ". Audio, recordings, scores and words never leave this phone unless you send them. Piano: FluidR3 GM soundfont, CC BY 3.0.</p>";
   s.innerHTML = h; document.body.appendChild(s);
   $("#close", s).onclick = () => { const u = $("#wurl", s).value.trim(); S.settings.warmupUrl = /^https?:\/\//.test(u) ? u : ""; save(); s.remove(); viewHome(); };
   $("#outp", s).onclick = e => { const v = e.target.dataset.v; if (!v) return; S.settings.output = v; save(); Array.from($("#outp", s).children).forEach(b => b.classList.toggle("on", b.dataset.v === v)); };
   $("#autop", s).onclick = e => { const v = e.target.dataset.v; if (v == null) return; S.settings.auto = v === "1"; save(); Array.from($("#autop", s).children).forEach(b => b.classList.toggle("on", b.dataset.v === v)); };
+  $("#pianop", s).onclick = e => { const v = e.target.dataset.v; if (!v) return; S.settings.piano = v; save(); Array.from($("#pianop", s).children).forEach(b => b.classList.toggle("on", b.dataset.v === v)); };
   const off = dv => { S.settings.offsetMs = Math.max(-200, Math.min(200, (S.settings.offsetMs || 0) + dv)); save(); $("#ov", s).textContent = S.settings.offsetMs + " ms"; };
   $("#om", s).onclick = () => off(-10); $("#op", s).onclick = () => off(10);
   bindFiles();
@@ -691,7 +877,7 @@ function viewSettings() {
 
 /* ---------- start ---------- */
 document.addEventListener("visibilitychange", () => { if (document.hidden && G && G.state !== "over" && G.state !== "loading" && !G.paused) pauseDrill(true); });
-window.__vg = { calibrate, ensureAudio, get S() { return S; }, get G() { return G; }, get HW() { return HW; }, get AC() { return AC; }, slices, report, lat, errs };
+window.__vg = { calibrate, ensureAudio, EX, viewRange, viewTuneup, get ring() { return ring; }, get S() { return S; }, get G() { return G; }, get HW() { return HW; }, get AC() { return AC; }, slices, report, lat, errs };
 app.innerHTML = '<header class="bar"><span class="brand">VOCAL GYM</span></header><h1>Loading</h1>';
 fetchHW().then(scanFiles).then(async () => { try { const t = await idbGet("lastTake"); if (t && (t.name.indexOf(dayKey()) >= 0 || t.name.indexOf(stamp().slice(0, 10)) >= 0)) lastTake = { blob: new Blob([t.buf], { type: t.type }), name: t.name }; } catch (e) {} viewHome(); })
   .catch(e => { app.innerHTML = '<header class="bar"><span class="brand">VOCAL GYM</span></header><h1>No plan.</h1><p class="coach">' + esc(e.message) + "</p>"; });

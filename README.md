@@ -11,3 +11,14 @@ A phone-first singing practice app. The original singer sings a phrase, the band
 - `index.html`, `app.js`: the daily session (warm-up clock, check-in, gauntlet, take recorder, cool-down)
 - `engine.js`: pitch detection, ghost notes, slow mode and grading; also runs under Node for testing
 - `homework.json`: the day's plan (which phrases, in what order)
+
+## Credits
+
+- Piano samples in `piano/`: FluidR3 GM soundfont (acoustic grand piano), converted by the
+  [midi-js-soundfonts](https://github.com/gleitz/midi-js-soundfonts) project, used under
+  [Creative Commons Attribution 3.0](https://creativecommons.org/licenses/by/3.0/us/). Trimmed to C3 through C5;
+  the app corrects each sample's pitch at playback.
+
+## Older builds
+
+`stable/` and `v3/` are frozen copies of earlier builds, kept as fallbacks.

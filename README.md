@@ -10,6 +10,7 @@ A phone-first singing practice app. The original singer sings a phrase, the band
 
 - `index.html`, `app.js`: the daily session (warm-up clock, check-in, gauntlet, take recorder, cool-down)
 - `engine.js`: pitch detection, ghost notes, slow mode and grading; also runs under Node for testing
+- `takemap.js`: scores a full take on the device and picks the weakest phrases (loaded only when asked for)
 - `homework.json`: the day's plan (which phrases, in what order)
 
 ## Credits
@@ -18,6 +19,10 @@ A phone-first singing practice app. The original singer sings a phrase, the band
   [midi-js-soundfonts](https://github.com/gleitz/midi-js-soundfonts) project, used under
   [Creative Commons Attribution 3.0](https://creativecommons.org/licenses/by/3.0/us/). Trimmed to C3 through C5;
   the app corrects each sample's pitch at playback.
+
+- Pitch through a full band (take scoring): [SwiftF0](https://github.com/lars76/swift-f0) by Lars Nieradzik, MIT License.
+  The model file is in `swiftf0/`.
+- Model runtime in the browser: [ONNX Runtime Web](https://github.com/microsoft/onnxruntime) 1.20.1, MIT License, in `ort/`.
 
 ## Older builds
 

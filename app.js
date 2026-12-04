@@ -62,6 +62,9 @@ function buildPlan() {
   if (d.plan && d.hw === HW.date) return d.plan;
   if (d.plan && (d.gi || 0) > 0) return d.plan;
   let g = (HW.gauntlet || []).filter(id => HW.drills[id]);
+  const today = {}; g.forEach(id => { today[HW.drills[id].song] = 1; });
+  const auto = Object.keys(HW.drills).filter(id => HW.drills[id].auto && today[HW.drills[id].song]);
+  g = auto.slice(0, 2).concat(g);                           // the two weakest phrases from the last scored take go first
   const t = dayKey(), prev = Object.keys(S.days).filter(k => k < t && S.days[k].done).sort().pop();
   if (prev) { const pd = S.days[prev].drills || {}; g = g.filter(id => pd[id] && pd[id].parked).concat(g.filter(id => !(pd[id] && pd[id].parked))); }
   if (d.throat === "scratchy") g = g.filter(id => !HW.drills[id].top);
@@ -458,7 +461,7 @@ function viewDrill() {
   h += '<div class="phase call" id="phase">LOADING</div><canvas id="lane"></canvas>';
   h += '<div class="tuner"><div class="tzone" id="tzone"></div><div class="tneedle" id="needle"></div></div><div class="tlabels"><span>FLAT</span><b id="tnote"></b><span>SHARP</span></div>';
   h += '<div class="words" id="words"></div><div class="verdict" id="verdict">' + esc(d.why || "") + '</div><button class="icon" id="bHear" style="display:none;align-self:flex-start;padding:4px 0 8px">Hear yours, then the original</button><div class="gapbar"><i id="gapbar"></i></div>';
-  h += '<div class="ctrls"><button id="bPause">Pause</button><button id="bSlow">Slow</button><button id="bWords">' + (d.ex ? "Piano" : "Words") + '</button><button id="bPark">' + (d.ex ? "Skip" : "Park it") + "</button></div>";
+  h += '<div class="ctrls"><button id="bPause">Pause</button><button id="bSlow">Slow</button><button id="bWords">' + (d.ex ? "Piano" : "Words") + '</button><button id="bPark">' + (d.ex ? "Skip" : d.auto ? "Not mine" : "Park it") + "</button></div>";
   h += '<div class="cap" id="cap"></div><button class="icon" id="bAuto" style="align-self:center;padding:8px"></button>' + (d.ex ? "" : '<button class="icon" id="bPiano" style="align-self:center;padding:4px 8px"></button>');
   render(h);
   const z = $("#tzone"); z.style.left = (50 - G.lv.stayCents / 2) + "%"; z.style.width = G.lv.stayCents + "%";
@@ -479,7 +482,7 @@ function viewDrill() {
   }
   $("#bHear").onclick = playAB;
   let armed = 0;
-  $("#bPark").onclick = () => { if (d.ex || Date.now() - armed < 3000) return endDrill("parked"); armed = Date.now(); $("#bPark").textContent = "Sure?"; setTimeout(() => { const b = $("#bPark"); if (b) b.textContent = "Park it"; }, 3000); };
+  $("#bPark").onclick = () => { if (d.ex || Date.now() - armed < 3000) { G.byHand = true; return endDrill("parked"); } armed = Date.now(); $("#bPark").textContent = "Sure?"; setTimeout(() => { const b = $("#bPark"); if (b) b.textContent = d.auto ? "Not mine" : "Park it"; }, 3000); };
   dots(); capLine();
 }
 function autoLabel() { const b = $("#bAuto"); if (b) b.textContent = autoOn() ? "Reps start on their own. Switch to tap" : "Reps start when you tap GO. Switch to auto"; }
@@ -616,10 +619,11 @@ function endDrill(kind) {
   const st = dstat(G.id), k = dayKey(), fn = G.onEnd, lvl = G.level, ex = G.d.ex;
   if (kind === "cleared") { if (st.cleared.indexOf(k) < 0) st.cleared.push(k); G.log.cleared = lvl; if (st.level < 4 && st.level === lvl) st.level++; }
   if (kind === "parked") { if (st.parked.indexOf(k) < 0) st.parked.push(k); G.log.parked = true; }
+  const dropped = kind === "parked" && G.d.auto && G.byHand; if (dropped) { Object.keys(S.auto || {}).forEach(sg => { S.auto[sg] = (S.auto[sg] || []).filter(a => a.id !== G.id); }); G.log.parked = false; G.log.dropped = true; }
   save(); drawLane(0);
   const o = document.createElement("div"); o.className = "overlay";
   let t1 = kind === "cleared" ? "CLEARED" : kind === "parked" ? "PARKED" : "CAPPED";
-  let t2 = kind === "cleared" ? need45() + " at " + G.lv.name + ". Next time it's " + (lvl < 4 ? VG.LEVELS[lvl].name + ": " + VG.LEVELS[lvl].say.toLowerCase() + "." : "the same bar. Hold it.") : kind === "parked" ? "It didn't go today. It comes back first tomorrow." : "That's the rep cap for today.";
+  let t2 = kind === "cleared" ? need45() + " at " + G.lv.name + ". Next time it's " + (lvl < 4 ? VG.LEVELS[lvl].name + ": " + VG.LEVELS[lvl].say.toLowerCase() + "." : "the same bar. Hold it.") : kind === "parked" ? (dropped ? "Dropped. If that wasn't your line, it won't come back." : "It didn't go today. It comes back first tomorrow.") : "That's the rep cap for today.";
   if (ex === "hold") { t1 = kind === "cleared" ? "HELD" : "NEXT"; t2 = kind === "cleared" ? "" : "That one didn't settle. Moving on."; }
   if (kind === "ladder") { const b = G.lad.best; t1 = b != null ? VG.noteName(b) : "NOT TODAY"; t2 = b != null ? "Top of the clean ones today." + (S.range && S.range.best === b ? " That's your best on record." : "") : "No clean pattern. Leave the top alone today."; }
   o.innerHTML = '<div class="o1" style="color:' + (kind === "cleared" || (kind === "ladder" && G.lad.best != null) ? "var(--good)" : "var(--ink)") + '">' + t1 + '</div><div class="o2">' + esc(t2) + "</div>";
@@ -758,6 +762,7 @@ function viewTake() {
   h += '<button class="btn" id="rec">START RECORDING</button><button class="btn ghost" id="skip">No take today</button>';
   render(h);
   $("#skip").onclick = () => { d.step = "cooldown"; save(); viewCooldown(); };
+  if (Q.take) { const tb = document.createElement("button"); tb.className = "btn ghost"; tb.id = "testtake"; tb.textContent = "Use test take"; app.appendChild(tb); tb.onclick = async () => { ensureCtx(); const r = await fetch(Q.take); takeDone(await r.blob(), "take_test.wav", +Q.takeoff || 0); }; }
   $("#rec").onclick = async () => {
     const b = $("#rec");
     if (TK && TK.on) return stopTake();
@@ -777,7 +782,7 @@ function viewTake() {
       const src = AC.createBufferSource(); src.buffer = mono; src.connect(out);
       TK = { audio: { pause: () => { try { src.stop(); } catch (e) {} } }, mr, on: true };
       mr.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
-      mr.onstop = () => { const tk = TK; if (!tk || tk.discard) return; const type = mr.mimeType || mime || "audio/mp4", ext = /mp4/.test(type) ? "m4a" : "webm"; takeDone(new Blob(chunks, { type }), "take_" + stamp() + "_" + HW.take + "_band-at-" + lead.toFixed(2) + "s." + ext); };
+      mr.onstop = () => { const tk = TK; if (!tk || tk.discard) return; const type = mr.mimeType || mime || "audio/mp4", ext = /mp4/.test(type) ? "m4a" : "webm"; takeDone(new Blob(chunks, { type }), "take_" + stamp() + "_" + HW.take + "_band-at-" + lead.toFixed(2) + "s." + ext, -(lead + lat())); };
       mr.start(1000);
       const t0 = AC.currentTime + lead; src.start(t0); src.onended = () => stopTake(); wake(true);
       b.disabled = false; b.textContent = "STOP"; $("#skip").style.display = "none"; $("#tsay").textContent = "Recording.";
@@ -791,16 +796,16 @@ function viewTake() {
 }
 function stopTake() { if (!TK || !TK.on) return; TK.on = false; try { TK.audio.pause(); } catch (e) {} try { TK.mr.stop(); } catch (e) {} wake(false); }
 let lastTake = null;
-function takeDone(blob, name) {
-  TK = null; lastTake = { blob, name };
-  blob.arrayBuffer().then(buf => idbPut("lastTake", { name, type: blob.type, buf })).catch(() => {});
+function takeDone(blob, name, shift) {
+  TK = null; lastTake = { blob, name, shift: shift || 0, song: HW.take };
+  blob.arrayBuffer().then(buf => idbPut("lastTake", { name, type: blob.type, buf, shift: shift || 0, song: HW.take })).catch(() => {});
   const d = day(); d.take = name; save();
   timers.forEach(clearInterval); timers = [];
   const empty = blob.size < 20000;
-  let h = (empty ? '<h1>Nothing recorded.</h1><p class="coach">The recording came back empty. Redo it, or use Voice Memos for today.</p>' : '<h1>Got it.</h1><p class="coach">Send it to Claude in our chat. That\'s how tomorrow\'s gauntlet gets picked.</p>') + '<p class="sub">' + esc(name) + " · " + (blob.size / 1e6).toFixed(1) + " MB</p>";
-  h += '<div class="spacer"></div><button class="btn" id="share">SEND TAKE</button><button class="btn ghost" id="dl">Save to Files</button><button class="btn ghost" id="redo">Redo the take</button><button class="btn ghost" id="next">Sent. Cool down</button>';
+  let h = (empty ? '<h1>Nothing recorded.</h1><p class="coach">The recording came back empty. Redo it, or use Voice Memos for today.</p>' : '<h1>Got it.</h1><p class="coach">Score it here for a rough map and tomorrow\'s phrases. Send it to Claude when you want the real numbers.</p>') + '<p class="sub">' + esc(name) + " · " + (blob.size / 1e6).toFixed(1) + " MB</p>";
+  h += '<div class="spacer"></div><button class="btn" id="score"' + (empty ? " disabled" : "") + '>SCORE IT HERE</button><button class="btn ghost" id="share">Send take to Claude</button><button class="btn ghost" id="dl">Save to Files</button><button class="btn ghost" id="redo">Redo the take</button><button class="btn ghost" id="next">Cool down</button>';
   render(h);
-  $("#share").onclick = shareTake; $("#dl").onclick = downloadTake; $("#redo").onclick = viewTake;
+  $("#score").onclick = viewTakeMap; $("#share").onclick = shareTake; $("#dl").onclick = downloadTake; $("#redo").onclick = viewTake;
   $("#next").onclick = () => { d.step = "cooldown"; save(); viewCooldown(); };
 }
 async function shareTake() {
@@ -810,6 +815,48 @@ async function shareTake() {
   else downloadTake();
 }
 function downloadTake() { if (!lastTake) return; const a = document.createElement("a"); a.href = URL.createObjectURL(lastTake.blob); a.download = lastTake.name; document.body.appendChild(a); a.click(); a.remove(); }
+
+/* ---------- the take, scored on the phone (rough): which parts of the song landed, and tomorrow's phrases picked from it ---------- */
+const loadScript = src => new Promise((res, rej) => { const s = document.createElement("script"); s.src = src; s.onload = res; s.onerror = () => rej(new Error("Couldn't load " + src)); document.head.appendChild(s); });
+function autoDef(song, p) { return { id: "auto-" + song + "-" + Math.round(p[0]), def: { song, label: "From your take, " + mmss(Math.floor(p[0])), why: "You landed " + p[2] + " of " + p[3] + " notes here.", start: Math.max(0, +(p[0] - 1.5).toFixed(2)), end: +(p[1] + 0.5).toFixed(2), from: +(p[0] - 0.08).toFixed(2), to: +(p[1] + 0.08).toFixed(2), auto: true } }; }
+function mergeAuto() { if (!HW) return; Object.keys(HW.drills).forEach(id => { if (HW.drills[id].auto) delete HW.drills[id]; }); Object.keys(S.auto || {}).forEach(song => { if (HW.songs[song]) (S.auto[song] || []).forEach(a => { HW.drills[a.id] = a.def; }); }); }
+async function viewTakeMap() {
+  stopAll();
+  const tk = lastTake, d = day(); if (!tk) return viewTake();
+  render('<h1>Scoring</h1><p class="coach" id="mst">Loading the listener.</p><div class="meter"><i id="mbar"></i></div><p class="sub" style="margin-top:12px">This runs on the phone. First time on a song takes longest.</p><div class="spacer"></div>');
+  try {
+    ensureCtx(); wake(true);
+    if (!window.VGTake) await loadScript("takemap.js?v=5");
+    const vf = await idbGet(fkey(tk.song, "voice")); if (!vf) throw new Error("The [voice] file for this song isn't loaded.");
+    const bf = await idbGet(fkey(tk.song, "band")), ck = "notes:" + tk.song, c = await idbGet(ck), cached = c && c.size === vf.size && c.v === 2 ? c : null;
+    const out = await window.VGTake.run({ ac: AC, takeBlob: tk.blob, shift: tk.shift || 0, voiceBuf: vf.buf, bandBuf: bf && bf.buf, cached, onProg: (s, p) => { const a = $("#mst"), b = $("#mbar"); if (a) a.textContent = s; if (b) b.style.width = Math.round(p * 100) + "%"; } });
+    if (!cached) idbPut(ck, { size: vf.size, v: 2, notes: out.notes, benv: out.benv }).catch(() => {});
+    const r = out.result; if (!r || r.notes < 8) throw new Error("Couldn't line the take up with the song. Send it to Claude instead.");
+    const weak = window.VGTake.weakest(r, 2), k = dayKey();
+    S.takes = (S.takes || []).filter(x => !(x.day === k && x.song === tk.song)).concat([{ day: k, song: tk.song, pct: r.pct, first: r.first, second: r.second, notes: r.notes }]).slice(-90);
+    S.auto = S.auto || {}; S.auto[tk.song] = weak.map(p => autoDef(tk.song, p)); mergeAuto();
+    d.map = { song: tk.song, pct: r.pct, first: r.first, second: r.second, notes: r.notes, skipped: r.skipped, phrases: r.phrases, from: r.from, to: r.to, weak }; save(); wake(false);
+    showMap();
+  } catch (e) {
+    wake(false);
+    render('<h1>No score.</h1><p class="coach">' + esc((e && e.message) || String(e)) + '</p><div class="spacer"></div><button class="btn" id="share">SEND TAKE</button><button class="btn ghost" id="next">Cool down</button>');
+    $("#share").onclick = shareTake; $("#next").onclick = () => { d.step = "cooldown"; save(); viewCooldown(); };
+  }
+}
+function showMap() {
+  stopAll();
+  const d = day(), m = d.map; if (!m) return viewDone();
+  const prev = (S.takes || []).filter(x => x.song === m.song && x.day < dayKey()).pop();
+  let h = "<h1>" + m.pct + '% of the notes</h1><p class="coach">' + (m.first != null && m.second != null ? "First half " + m.first + "%, second half " + m.second + "%. " : "") + (prev ? "Last time " + prev.pct + "%." : "") + '</p><p class="sub">A note counts when you got within 60 cents of it, on time. Scored on the phone through the band, so it is rough: right about five notes in six. The take you send is still the real score.</p>';
+  h += '<canvas id="map" style="width:100%;height:56px;display:block;margin-top:14px"></canvas><div class="tlabels"><span>' + mmss(Math.floor(m.from)) + "</span><span>" + esc(HW.songs[m.song] ? HW.songs[m.song].title : "") + "</span><span>" + mmss(Math.floor(m.to)) + '</span></div><p class="sub" style="margin-top:8px">Left to right is the song. Green: most of the phrase landed. Amber: about half. Red: mostly missed. Grey: you didn\'t sing it, so it isn\'t counted' + (m.skipped ? " (" + m.skipped + " phrases)" : "") + '.</p>';
+  if (m.weak && m.weak.length) h += "<h2>Weakest two you sang. First in tomorrow's gauntlet</h2><ul class=\"steps\">" + m.weak.map(p => '<li><span class="n"></span><span class="t">' + mmss(Math.floor(p[0])) + '</span><span class="d">' + p[2] + " of " + p[3] + " notes</span></li>").join("") + "</ul>";
+  h += '<div class="spacer"></div><button class="btn" id="share">SEND TAKE TO CLAUDE</button><button class="btn ghost" id="next">Cool down</button>';
+  render(h);
+  const c = $("#map"), k = window.devicePixelRatio || 1, W = Math.round(c.clientWidth * k), H = Math.round(c.clientHeight * k); c.width = W; c.height = H;
+  const x = c.getContext("2d"), span = Math.max(1, m.to - m.from); x.fillStyle = "#17171a"; x.fillRect(0, 0, W, H);
+  m.phrases.forEach(p => { const s = p[3] ? p[2] / p[3] : 0, xa = (p[0] - m.from) / span * W, w = Math.max(2 * k, (p[1] - p[0]) / span * W - 2 * k); x.fillStyle = p[4] === 0 ? "#3a3a40" : s >= 0.75 ? "#49d680" : s >= 0.5 ? "#ffa23a" : "#ff5d4d"; rr(x, xa, 4 * k, w, H - 8 * k, Math.min(4 * k, w / 2)); x.fill(); });
+  $("#share").onclick = shareTake; $("#next").onclick = () => { d.step = "cooldown"; save(); viewCooldown(); };
+}
 
 function viewCooldown() {
   stopAll();
@@ -823,6 +870,8 @@ function report() {
   const d = day(), ids = Object.keys(d.drills || {});
   let s = "Vocal Gym " + dayKey() + ". Throat: " + (d.throat || "?") + (d.worse ? " (worse x" + d.worse + ")" : "") + ". Warm-up: " + (d.warm || "?") + ".\n";
   ids.forEach(id => { const x = d.drills[id], m = Object.keys(x.miss || {}).sort((a, b) => x.miss[b] - x.miss[a]).slice(0, 3).map(k => k + " x" + x.miss[k]).join(", "); s += id + " L" + (x.cleared || dstat(id).level) + ": " + x.reps + " reps, " + x.pass + " passed" + (x.slow ? ", " + x.slow + " slow" : "") + (x.cleared ? ", cleared" : x.parked ? ", parked" : "") + (m ? ". Misses: " + m : "") + "\n"; });
+  if (d.map) s += "Take scored on the phone: " + d.map.pct + "% of " + d.map.notes + " notes (first half " + d.map.first + "%, second half " + d.map.second + "%).\n";
+  if (d.tune) s += "Tune-up: " + d.tune.held + " of " + d.tune.notes.length + " held." + (d.rangeTop != null ? " Range top " + VG.noteName(d.rangeTop) + "." : "") + "\n";
   s += "Reps " + d.reps + ", top-note reps " + d.topReps + ". Output " + S.settings.output + ", delay " + Math.round(lat() * 1000) + " ms.";
   return s;
 }
@@ -840,14 +889,38 @@ function viewDone() {
     }).join("") + "</ul>";
     if (all.some(id => !hasSong(HW.drills[id].song))) h += filesCard(Object.keys(HW.songs).filter(s => !hasSong(s)));
   }
+  h += progressHtml();
   h += '<div class="spacer"></div><button class="btn ghost" id="rep">Copy today\'s report</button>' + (lastTake ? '<button class="btn ghost" id="share">Send the take again</button>' : "");
-  render(h); bindFiles();
+  render(h); bindFiles(); drawProgress();
   const list = $(".list");
   if (list) list.onclick = e => { const id = e.target.dataset && e.target.dataset.id; if (!id) return; ensureCtx(); viewGate(() => startDrill(id, "free", kind => viewRest({ secs: HW.drills[id].top ? 150 : 90, min: HW.drills[id].top ? 150 : 30, title: kind === "cleared" ? "Cleared." : kind === "capped" ? "Capped." : "Parked.", sub: "Water.", ask: (d.free = (d.free || 0) + 1) % 3 === 0, next: viewDone }))); };
   $("#rep").onclick = () => { const t = report(); (navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast("Copied. Paste it in our chat.")).catch(() => { const s = document.createElement("div"); s.className = "sheet"; s.innerHTML = "<h1>Report</h1><textarea>" + esc(t) + '</textarea><button class="btn" id="x">CLOSE</button>'; document.body.appendChild(s); $("#x").onclick = () => s.remove(); }); };
   const sh = $("#share"); if (sh) sh.onclick = shareTake;
 }
 
+/* progress: two small charts, one measure each. Take score (notes landed, phone-scored) and the average miss on held notes in the drills. */
+function progressData() {
+  const takes = (S.takes || []).slice(-10).map(t => [t.day.slice(5), t.pct]), miss = [];
+  Object.keys(S.days).sort().slice(-10).forEach(k => { let cs = 0, cn = 0; const dr = S.days[k].drills || {}; Object.keys(dr).forEach(id => { cs += dr[id].cs || 0; cn += dr[id].cn || 0; }); if (cn >= 5) miss.push([k.slice(5), Math.round(cs / cn)]); });
+  return { takes, miss };
+}
+function progressHtml() {
+  const p = progressData(); if (!p.takes.length && !p.miss.length) return "";
+  let h = "<h2>Progress</h2>";
+  if (p.takes.length) h += '<p class="sub" style="margin:0">Take score: notes landed, %' + '</p><canvas class="pchart" data-k="takes" style="width:100%;height:92px;display:block"></canvas>';
+  if (p.miss.length) h += '<p class="sub" style="margin:10px 0 0">Average miss on held notes in the drills, cents. Lower is better' + '</p><canvas class="pchart" data-k="miss" style="width:100%;height:92px;display:block"></canvas>';
+  if (S.range && S.range.best) h += '<p class="sub" style="margin-top:10px">Range step-ups, best clean top note: <b style="color:var(--ink)">' + VG.noteName(S.range.best) + "</b></p>";
+  return h;
+}
+function drawProgress() {
+  const p = progressData();
+  document.querySelectorAll("canvas.pchart").forEach(c => {
+    const rows = p[c.dataset.k], k = window.devicePixelRatio || 1, W = Math.round(c.clientWidth * k), H = Math.round(c.clientHeight * k); c.width = W; c.height = H;
+    const x = c.getContext("2d"), max = Math.max.apply(null, rows.map(r => r[1]).concat([c.dataset.k === "takes" ? 100 : 60])), bw = Math.min(46 * k, (W - 8 * k) / rows.length - 6 * k), base = H - 18 * k, top = 16 * k;
+    x.font = "600 " + (11 * k) + "px -apple-system, Helvetica, Arial"; x.textAlign = "center"; x.strokeStyle = "#2b2b30"; x.beginPath(); x.moveTo(0, base + 0.5); x.lineTo(W, base + 0.5); x.stroke();
+    rows.forEach((r, i) => { const cx = 4 * k + (i + 0.5) * ((W - 8 * k) / rows.length), hgt = Math.max(2 * k, (base - top) * r[1] / max); x.fillStyle = i === rows.length - 1 ? "#ffcf33" : "#77736a"; rr(x, cx - bw / 2, base - hgt, bw, hgt, Math.min(4 * k, bw / 2)); x.fill(); x.fillStyle = "#f4f1ea"; x.fillText(String(r[1]), cx, base - hgt - 7 * k); x.fillStyle = "#9d998f"; x.fillText(r[0], cx, base + 10 * k); });
+  });
+}
 function viewSettings() {
   const s = document.createElement("div"); s.className = "sheet";
   const songs = Object.keys(HW.songs);
@@ -877,8 +950,8 @@ function viewSettings() {
 
 /* ---------- start ---------- */
 document.addEventListener("visibilitychange", () => { if (document.hidden && G && G.state !== "over" && G.state !== "loading" && !G.paused) pauseDrill(true); });
-window.__vg = { calibrate, ensureAudio, EX, viewRange, viewTuneup, get ring() { return ring; }, get S() { return S; }, get G() { return G; }, get HW() { return HW; }, get AC() { return AC; }, slices, report, lat, errs };
+window.__vg = { calibrate, ensureAudio, viewTakeMap, showMap, EX, viewRange, viewTuneup, get ring() { return ring; }, get S() { return S; }, get G() { return G; }, get HW() { return HW; }, get AC() { return AC; }, slices, report, lat, errs };
 app.innerHTML = '<header class="bar"><span class="brand">VOCAL GYM</span></header><h1>Loading</h1>';
-fetchHW().then(scanFiles).then(async () => { try { const t = await idbGet("lastTake"); if (t && (t.name.indexOf(dayKey()) >= 0 || t.name.indexOf(stamp().slice(0, 10)) >= 0)) lastTake = { blob: new Blob([t.buf], { type: t.type }), name: t.name }; } catch (e) {} viewHome(); })
+fetchHW().then(() => { mergeAuto(); return scanFiles(); }).then(async () => { try { const t = await idbGet("lastTake"); if (t && (t.name.indexOf(dayKey()) >= 0 || t.name.indexOf(stamp().slice(0, 10)) >= 0)) lastTake = { blob: new Blob([t.buf], { type: t.type }), name: t.name, shift: t.shift || 0, song: t.song || HW.take }; } catch (e) {} viewHome(); })
   .catch(e => { app.innerHTML = '<header class="bar"><span class="brand">VOCAL GYM</span></header><h1>No plan.</h1><p class="coach">' + esc(e.message) + "</p>"; });
 })();

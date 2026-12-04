@@ -4,7 +4,7 @@
 const VG = window.VG, app = document.getElementById("app");
 const KEY = "vg.state.v1", SLOW = 0.7, PARK = 15;
 const Q = (() => { const o = {}; location.search.replace(/^\?/, "").split("&").forEach(p => { if (!p) return; const kv = p.split("="); o[decodeURIComponent(kv[0])] = decodeURIComponent(kv[1] || ""); }); return o; })();
-const SIM = Q.sim || null, FAST = Q.fast === "1";      // test hooks: sim = audio url pattern used in place of the mic; fast = short rests
+const SIM = Q.sim || null, FAST = Q.fast === "1", CNT = Q.fast === "1" ? 0.1 : 0.8;   // CNT: seconds per count of the 3-2-1      // test hooks: sim = audio url pattern used in place of the mic; fast = short rests
 
 const $ = (s, r) => (r || document).querySelector(s);
 const esc = s => String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -156,7 +156,7 @@ async function loadDrill(id) {
   if (!slices[id] || slices[id].key !== d.start + "-" + d.end) await loadSongSlices(d.song);
   const sl = slices[id];
   if (!sl || !sl.L.length) throw new Error("That phrase is outside the audio file. Reload the right files.");
-  if (!sl.notes) { await tick(); const p = VG.prepareDrill(sl.V, sl.sr, d); sl.notes = p.notes; sl.focus = p.focus; }
+  if (!sl.notes) { await tick(); const p = VG.prepareDrill(sl.V, sl.sr, d); sl.notes = p.notes; sl.focus = p.focus; sl.line = p.line || []; }
   if (!sl.notes.some(n => n.graded)) throw new Error("Couldn't read the notes in this phrase. Check that the [voice] file is the right one.");
   if (SIM && !sl.sim) { const r = await fetch(SIM.replace("{id}", id)); sl.sim = r.ok ? await decode(await r.arrayBuffer()) : null; }
   return sl;
@@ -367,8 +367,8 @@ function startDrill(id, mode, onEnd) {
   loadDrill(id).then(sl => {
     if (!G || G.id !== id) return;
     G.sl = sl; G.focus = sl.focus; G.state = "intro"; setPhase("call", "GET READY");
-    const first = !S.seenHow; if (first) { S.seenHow = true; save(); $("#verdict").textContent = "He sings it, you listen. Then the band comes back and it's you. Yellow bars are the notes. Keep the needle in the green."; }
-    G.gapLen = FAST ? 0.3 : first ? 9 : 2.2; G.gapEnd = performance.now() + G.gapLen * 1000; loop();
+    const first = !S.seenHow; if (first) { S.seenHow = true; save(); $("#verdict").textContent = "He sings it, you listen. Then the band comes back and it's you. Every yellow bar is a note you owe, runs included. Keep the needle in the green."; }
+    beginGap(FAST ? 0.1 : first ? 8 : 0.6); loop();
   }).catch(e => { if (!G || G.id !== id) return; setPhase("bad", "CAN'T LOAD"); $("#verdict").textContent = (e && e.message) || String(e); });
 }
 function viewDrill() {
@@ -379,17 +379,23 @@ function viewDrill() {
   h += '<div class="tuner"><div class="tzone" id="tzone"></div><div class="tneedle" id="needle"></div></div><div class="tlabels"><span>FLAT</span><b id="tnote"></b><span>SHARP</span></div>';
   h += '<div class="words" id="words"></div><div class="verdict" id="verdict">' + esc(d.why || "") + '</div><div class="gapbar"><i id="gapbar"></i></div>';
   h += '<div class="ctrls"><button id="bPause">Pause</button><button id="bSlow">Slow</button><button id="bWords">Words</button><button id="bPark">Park it</button></div>';
-  h += '<div class="cap" id="cap"></div>';
+  h += '<div class="cap" id="cap"></div><button class="icon" id="bAuto" style="align-self:center;padding:10px"></button>';
   render(h);
   const z = $("#tzone"); z.style.left = (50 - G.lv.stayCents / 2) + "%"; z.style.width = G.lv.stayCents + "%";
   $("#words").textContent = wordsFor(G.id);
-  $("#bPause").onclick = () => pauseDrill(!G.paused);
+  $("#bPause").onclick = () => {
+    if (G.wait && !G.paused) { ensureCtx(); G.wait = false; G.shown = null; G.gapLen = 2 * CNT; G.gapEnd = performance.now() + G.gapLen * 1000; const b = $("#bPause"); b.textContent = "Pause"; b.classList.remove("go"); return; }
+    pauseDrill(!G.paused);
+  };
+  $("#bAuto").onclick = () => { S.settings.auto = !autoOn(); save(); autoLabel(); if (autoOn() && G.wait && !G.paused) $("#bPause").onclick(); };
+  autoLabel();
   $("#bSlow").onclick = () => { G.manualSlow = true; setRate(G.rate === 1 ? SLOW : 1, true); };
   $("#bWords").onclick = () => { pauseDrill(true); sheetWords(G.id); };
   let armed = 0;
   $("#bPark").onclick = () => { if (Date.now() - armed < 3000) return endDrill("parked"); armed = Date.now(); $("#bPark").textContent = "Sure?"; setTimeout(() => { const b = $("#bPark"); if (b) b.textContent = "Park it"; }, 3000); };
   dots(); capLine();
 }
+function autoLabel() { const b = $("#bAuto"); if (b) b.textContent = autoOn() ? "Reps start on their own. Switch to tap" : "Reps start when you tap GO. Switch to auto"; }
 function capLine() { const e = $("#cap"), d = day(), c = caps(); if (e) e.textContent = "Reps today " + d.reps + " of " + c.reps + (G && G.d.top ? " · top-note reps " + d.topReps + " of " + c.topReps : ""); }
 function dots() { const e = $("#dots"); if (!e || !G) return; const h5 = G.hist.slice(-5); let s = ""; for (let i = 0; i < 5; i++) s += '<i class="' + (h5[i] == null ? "" : h5[i] ? "p" : "f") + '"></i>'; e.innerHTML = s; }
 function setPhase(cls, txt) { const p = $("#phase"); if (p) { p.className = "phase " + cls; p.textContent = txt; } }
@@ -405,20 +411,29 @@ function sheetWords(id) {
   $("#wsave").onclick = () => { const v = $("#wtxt").value.trim(); if (v) S.words[id] = v; else delete S.words[id]; save(); s.remove(); const w = $("#words"); if (w) w.textContent = wordsFor(id); };
   $("#wcancel").onclick = () => s.remove();
 }
+const autoOn = () => S.settings.auto !== false;
+/* between reps: hold what's on screen for a moment, then count 3-2-1 into the next rep. In tap mode, wait for GO instead. */
+function beginGap(hold) {
+  if (!G) return;
+  G.state = "gap"; G.shown = null;
+  const b = $("#bPause");
+  if (!autoOn()) { G.wait = true; G.gapEnd = 1e15; if (b) { b.textContent = "GO"; b.classList.add("go"); } return; }
+  G.wait = false; G.gapLen = hold + 3 * CNT; G.gapEnd = performance.now() + G.gapLen * 1000;
+}
 function killSrc() { if (G && G.srcs) { G.srcs.forEach(x => { try { x.stop(); } catch (e) {} }); G.srcs = null; } }
 function play(buf, when, dest) { const s = AC.createBufferSource(); s.buffer = buf; s.connect(dest || out); s.start(when); return s; }
 function pauseDrill(p) {
   if (!G || G.state === "loading" || G.state === "over") return;
-  G.paused = p; const b = $("#bPause"); if (b) { b.textContent = p ? "Resume" : "Pause"; b.classList.toggle("on", p); }
-  if (p) { killSrc(); G.rep = null; G.state = "gap"; setPhase("call", "PAUSED"); }
-  else { ensureCtx(); G.gapLen = 1; G.gapEnd = performance.now() + 1000; setPhase("call", "GET READY"); }
+  G.paused = p; const b = $("#bPause"); if (b) { b.textContent = p ? "Resume" : "Pause"; b.classList.toggle("on", p); b.classList.remove("go"); }
+  if (p) { killSrc(); G.rep = null; G.state = "gap"; G.wait = false; setPhase("call", "PAUSED"); }
+  else { ensureCtx(); setPhase("call", "GET READY"); beginGap(0.2); }
 }
 function setRate(rate, manual) {
   if (!G || G.rate === rate) return;
   killSrc(); G.rep = null; G.rate = rate; G.state = "gap"; G.last = null; G.lastFrames = null;
   const b = $("#bSlow"); if (b) b.classList.toggle("on", rate !== 1);
   setPhase("call", rate === 1 ? "FULL SPEED" : "SLOWING IT DOWN");
-  G.gapLen = 1.6; G.gapEnd = performance.now() + 1600;
+  beginGap(1.2);
   if (rate !== 1 && !G.sl.slow) setTimeout(() => { if (G) try { G.bufKey = null; buffers(); } catch (e) {} }, 60);   // stretch while the banner shows
 }
 function nextRep() {
@@ -429,7 +444,8 @@ function nextRep() {
   G.srcs = [play(b.call, t0), play(b.resp, t0 + b.len)];
   if (SIM && G.sl.sim && an) G.srcs.push(play(G.sl.sim, t0 + b.len, LOOP || an));
   G.rep = { t0, len: b.len, notes: b.notes, L: new VG.Listener(AC.sampleRate, b.notes), phase: "" };
-  G.state = "rep"; G.last = null; G.lastFrames = null; G.needleNote = -1;
+  G.state = "rep"; G.last = null; G.lastFrames = null; G.needleNote = -1; G.wait = false; G.shown = null;
+  const pb = $("#bPause"); if (pb) { pb.textContent = "Pause"; pb.classList.remove("go"); }
   const v = $("#verdict"); if (v) v.textContent = ""; const gb = $("#gapbar"); if (gb) gb.style.width = "0";
 }
 function hear(rep, now) {
@@ -461,15 +477,15 @@ function finishRep() {
   if (full && last5.length >= 4 && wins >= 4) return endDrill("cleared");
   if (G.log.reps >= PARK) return endDrill("parked");
   if (d.reps >= c.reps || (G.d.top && d.topReps >= c.topReps)) return endDrill("capped");
-  let gap = g.pass ? 2.6 : 3.6;
+  let gap = g.pass ? 1.2 : 2.2;
   if (full && G.failRun >= 3 && !G.manualSlow) { G.failRun = 0; $("#verdict").textContent = msg; return setRateSoon(SLOW, msg); }
   if (!full && G.slowPass >= 2 && !G.manualSlow) { G.slowPass = 0; return setRateSoon(1, msg); }
   if (full) msg += "  " + wins + " of the last " + last5.length + ". Need 4 of 5.";
-  G.sinceBreak++; if (G.sinceBreak >= 4) { G.sinceBreak = 0; gap = 15; msg += "  Breathe. Sip."; }
+  G.sinceBreak++; if (G.sinceBreak >= 4) { G.sinceBreak = 0; gap = 13; msg += "  Breathe. Sip."; }
   const v = $("#verdict"); if (v) v.textContent = msg;
-  G.state = "gap"; G.gapLen = FAST ? 0.4 : gap; G.gapEnd = performance.now() + G.gapLen * 1000;
+  beginGap(FAST ? 0.1 : gap);
 }
-function setRateSoon(rate, msg) { G.state = "gap"; G.gapLen = 2.4; G.gapEnd = performance.now() + 1e9; const v = $("#verdict"); if (v) v.textContent = msg; setTimeout(() => { if (G && !G.paused) setRate(rate); }, FAST ? 200 : 2000); }
+function setRateSoon(rate, msg) { G.state = "gap"; G.wait = false; G.gapLen = 2.4; G.gapEnd = performance.now() + 1e9; const v = $("#verdict"); if (v) v.textContent = msg; setTimeout(() => { if (G && !G.paused) setRate(rate); }, FAST ? 200 : 2000); }
 function endDrill(kind) {
   if (!G) return;
   killSrc(); cancelAnimationFrame(raf); G.state = "over";
@@ -493,11 +509,16 @@ function loop() {
     if (G.state === "rep" && G.rep) {
       const rep = G.rep, tr = now - rep.t0;
       if (tr >= 2 * rep.len + 0.3) { finishRep(); if (!G || G.state === "over") return; }
-      else if (tr >= rep.len) { if (rep.phase !== "resp") { rep.phase = "resp"; setPhase("resp", "YOUR TURN"); } hear(rep, now); }
+      else if (tr >= rep.len) {
+        if (rep.phase !== "resp") { rep.phase = "resp"; setPhase("resp", "YOUR TURN"); }
+        if (!rep.sing && rep.notes.length && tr - rep.len >= rep.notes[0].t0 - 0.12) { rep.sing = true; setPhase("resp", "SING"); }
+        hear(rep, now);
+      }
       else if (tr >= 0 && rep.phase !== "call") { rep.phase = "call"; setPhase("call", "LISTEN"); }
     } else if ((G.state === "gap" || G.state === "intro") && !G.paused) {
       const left = G.gapEnd - performance.now(), bar = $("#gapbar");
       if (bar && left < 1e8) bar.style.width = Math.max(0, Math.min(100, 100 * (1 - left / (G.gapLen * 1000)))) + "%";
+      if (left < 1e8 && left <= 3 * CNT * 1000 && left > 0) { const nn = Math.max(1, Math.ceil(left / 1000 / CNT)); if (G.shown !== nn) { G.shown = nn; setPhase("count", String(nn)); } }
       if (left <= 0) nextRep();
     }
     drawLane(now);
@@ -519,13 +540,18 @@ function drawLane(now) {
   x.lineWidth = k; x.strokeStyle = "#242428"; x.fillStyle = "#77736a"; x.font = "600 " + (11 * k) + "px -apple-system, Helvetica, Arial"; x.textBaseline = "middle";
   const seen = {};
   notes.forEach(n => { if (seen[n.midi] || !n.graded) return; seen[n.midi] = 1; const y = Math.round(Y(n.midi)) + 0.5; x.beginPath(); x.moveTo(0, y); x.lineTo(W, y); x.stroke(); x.fillText(n.name, 6 * k, y - 9 * k); });
-  const res = (!live && G.last) ? G.last.notes : null, sc = G.lv.stayCents / 100 * semi;
+  const res = (!live && G.last) ? G.last.notes : null, sc = G.lv.stayCents / 100 * semi, line = G.sl.line || [], rate = G.rate || 1;
+  if (line.length) {                                           // the original singer's pitch, every slide and quick note
+    x.strokeStyle = "rgba(255,207,51,0.42)"; x.lineWidth = 1.6 * k; x.lineJoin = "round"; x.beginPath(); let pen = false, pt = -9;
+    for (let j = 0; j < line.length; j++) { const t = line[j][0] / rate, px = X(t); if (px < -10 || px > W + 10) { pen = false; continue; } const py = Y(line[j][1]); if (pen && t - pt < 0.07 / rate) x.lineTo(px, py); else x.moveTo(px, py); pen = true; pt = t; }
+    x.stroke();
+  }
   notes.forEach((n, i) => {
     const xa = X(n.t0), xb = X(n.t1); if (xb < -20 || xa > W + 20) return;
-    const y = Y(n.target), hgt = Math.max(7 * k, semi * 0.5), r = res && res[i] && res[i].graded ? res[i] : null, w = Math.max(3 * k, xb - xa - 2 * k);
+    const y = Y(n.target), hgt = (n.graded && !n.quick) ? Math.max(7 * k, semi * 0.5) : Math.max(5 * k, semi * 0.36), r = res && res[i] && res[i].graded ? res[i] : null, w = Math.max(3 * k, xb - xa - 2 * k);
     if (n.graded) { x.fillStyle = "rgba(255,207,51,0.09)"; x.fillRect(xa, y - sc, w, 2 * sc); }
-    x.fillStyle = r ? (r.ok ? "#49d680" : "#ff5d4d") : n.graded ? (inResp || !live ? "#ffcf33" : "rgba(255,207,51,0.6)") : "rgba(255,207,51,0.25)";
-    rr(x, xa, y - hgt / 2, w, hgt, Math.min(hgt / 2, 5 * k)); x.fill();
+    x.fillStyle = r ? (r.ok ? "#49d680" : "#ff5d4d") : n.graded ? (inResp || !live ? "#ffcf33" : "rgba(255,207,51,0.6)") : "rgba(255,207,51,0.28)";
+    (n.parts || [[n.t0, n.t1]]).forEach(pp => { const pa = X(pp[0]), pw = Math.max(3 * k, X(pp[1]) - pa - 2 * k); rr(x, pa, y - hgt / 2, pw, hgt, Math.min(hgt / 2, 5 * k)); x.fill(); });
     if (G.focus === i && !r) { x.strokeStyle = "#f4f1ea"; x.lineWidth = 1.5 * k; rr(x, xa - 2 * k, y - hgt / 2 - 2 * k, w + 4 * k, hgt + 4 * k, Math.min(hgt / 2 + 2 * k, 7 * k)); x.stroke(); }
     if (r && !r.ok) { x.fillStyle = "#ff5d4d"; x.fillText(r.why, Math.min(xa, W - 60 * k), y - hgt / 2 - 10 * k); }
   });
@@ -643,6 +669,7 @@ function viewSettings() {
   const songs = Object.keys(HW.songs);
   let h = '<header class="bar"><span class="brand">SETTINGS</span><button class="icon" id="close">Close</button></header>';
   h += '<h2>Sound comes out of</h2><div class="seg" id="outp">' + [["speaker", "Phone speaker"], ["headphones", "Wired headphones"]].map(t => '<button data-v="' + t[0] + '" class="' + (S.settings.output === t[0] ? "on" : "") + '">' + t[1] + "</button>").join("") + "</div>";
+  h += '<h2>Each rep starts</h2><div class="seg" id="autop"><button data-v="1" class="' + (autoOn() ? "on" : "") + '">On its own, after 3-2-1</button><button data-v="0" class="' + (autoOn() ? "" : "on") + '">When I tap GO</button></div>';
   h += '<h2>Timing</h2><div class="kv"><span>Speaker delay (measured at check-in)</span><span>' + (S.settings.lat ? Math.round(S.settings.lat * 1000) + " ms" : "default 70 ms") + '</span></div><div class="kv"><span>If it calls you late when you weren\'t</span><span><button class="icon" id="om">-10</button> <b id="ov">' + (S.settings.offsetMs || 0) + ' ms</b> <button class="icon" id="op">+10</button></span></div>';
   h += '<h2>Warm-up link</h2><input type="url" id="wurl" value="' + esc(S.settings.warmupUrl) + '" placeholder="https://youtu.be/...">';
   h += filesCard(songs);
@@ -652,6 +679,7 @@ function viewSettings() {
   s.innerHTML = h; document.body.appendChild(s);
   $("#close", s).onclick = () => { const u = $("#wurl", s).value.trim(); S.settings.warmupUrl = /^https?:\/\//.test(u) ? u : ""; save(); s.remove(); viewHome(); };
   $("#outp", s).onclick = e => { const v = e.target.dataset.v; if (!v) return; S.settings.output = v; save(); Array.from($("#outp", s).children).forEach(b => b.classList.toggle("on", b.dataset.v === v)); };
+  $("#autop", s).onclick = e => { const v = e.target.dataset.v; if (v == null) return; S.settings.auto = v === "1"; save(); Array.from($("#autop", s).children).forEach(b => b.classList.toggle("on", b.dataset.v === v)); };
   const off = dv => { S.settings.offsetMs = Math.max(-200, Math.min(200, (S.settings.offsetMs || 0) + dv)); save(); $("#ov", s).textContent = S.settings.offsetMs + " ms"; };
   $("#om", s).onclick = () => off(-10); $("#op", s).onclick = () => off(10);
   bindFiles();

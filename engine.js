@@ -116,7 +116,7 @@
   /* ---------- ghost notes: the notes to hit, read from the lead-vocal audio itself ---------- */
   function ghostNotes(track, opts) {
     opts = opts || {};
-    var minDur = opts.minDur || 0.16, tol = opts.tol || 0.8, gapMax = opts.gapMax || 0.07, hop = track.hop, n = track.midi.length, i, j, k;
+    var minDur = opts.minDur || 0.09, mainDur = opts.mainDur || 0.16, tol = opts.tol || 0.8, gapMax = opts.gapMax || 0.07, hop = track.hop, n = track.midi.length, i, j, k;
     var lv = [], gate = -200;
     if (track.lvl) { for (i = 0; i < n; i++) if (!isNaN(track.midi[i])) lv.push(track.lvl[i]); if (lv.length) { lv.sort(function (a, b) { return a - b; }); gate = lv[Math.floor(lv.length * 0.95)] - 30; } }
     var sm = new Float32Array(n);                             // 5-frame median: drops single-frame glitches
@@ -126,12 +126,12 @@
       sm[i] = (w.length >= 2 && !isNaN(track.midi[i]) && (!track.lvl || track.lvl[i] >= gate)) ? median(w) : NaN;
     }
     var notes = [], cur = null;
-    function close() { if (cur && cur.vals.length * hop >= minDur) notes.push({ t0: cur.t0, t1: cur.t1 + hop, midi: median(cur.vals) }); cur = null; }
+    function close() { if (cur && cur.vals.length * hop >= minDur) notes.push({ t0: cur.t0, t1: cur.t1 + hop, midi: median(cur.vals), cl: median(cur.cl) }); cur = null; }
     for (i = 0; i < n; i++) {
       var v = sm[i], tt = track.t[i];
       if (isNaN(v)) { if (cur && (tt - cur.t1) > gapMax) close(); continue; }
-      if (cur && Math.abs(v - median(cur.vals.slice(-12))) <= tol) { cur.vals.push(v); cur.t1 = tt; }
-      else { close(); cur = { t0: tt, t1: tt, vals: [v] }; }
+      if (cur && Math.abs(v - median(cur.vals.slice(-12))) <= tol) { cur.vals.push(v); cur.cl.push(track.clarity[i]); cur.t1 = tt; }
+      else { close(); cur = { t0: tt, t1: tt, vals: [v], cl: [track.clarity[i]] }; }
     }
     close();
     if (opts.from != null || opts.to != null) {               // keep the phrase only; the rest of the window is lead-in and tail
@@ -143,6 +143,14 @@
       }
       notes = kept;
     }
+    var mains = notes.filter(function (o) { return o.t1 - o.t0 >= mainDur; });
+    notes = notes.filter(function (o) {                       // a quick note is part of the line only if it is clean and sits next to a held note, in time and in pitch
+      if (o.t1 - o.t0 >= mainDur) return true;
+      if (o.cl < 0.8) return false;
+      var best = 1e9;
+      for (var q = 0; q < mains.length; q++) { var gp = Math.max(0, mains[q].t0 - o.t1, o.t0 - mains[q].t1); if (gp <= 0.5) best = Math.min(best, Math.abs(o.midi - mains[q].midi)); }
+      return best <= 5;
+    });
     for (i = 0; i < notes.length; i++) {                      // octave slips: far from the neighbours, and an octave shift fixes it
       var nb = [];
       for (k = Math.max(0, i - 2); k <= Math.min(notes.length - 1, i + 2); k++) if (k !== i) nb.push(notes[k].midi);
@@ -162,7 +170,7 @@
       for (j = 0; j < n; j++) if (track.t[j] >= o.t0 && track.t[j] < o.t1 && !isNaN(sm[j])) vc++;
       o.dur = o.t1 - o.t0; o.voiced = Math.min(o.dur, vc * hop);
       o.target = o.midi + Math.max(-0.2, Math.min(0.2, o.raw - o.midi));      // aim at what the record does, within 20 cents of the semitone
-      o.graded = o.dur >= (opts.gradeMin || 0.25); o.name = noteName(o.midi);
+      o.graded = o.dur >= (opts.gradeMin || 0.09); o.quick = o.dur < 0.25; o.name = noteName(o.midi);
       var idx = [], a, b, on = 0;                             // how steadily the record itself holds this note (vibrato averaged out)
       for (j = 0; j < n; j++) if (track.t[j] >= o.t0 && track.t[j] < o.t1 && !isNaN(sm[j])) idx.push(j);
       for (a = 0; a < idx.length; a++) {
@@ -172,6 +180,36 @@
       }
       o.steady = idx.length ? on / idx.length : 0;
       o.loose = o.steady < 0.7;                               // a bend or a scoop on the record: ask for the arrival, not the hold
+      o.parts = null;                                         // several syllables on one pitch: draw them as separate bars
+      if (o.dur >= 0.4 && track.lvl) {
+        var lvv = [], fr = [], md, parts = [], ps = o.t0, d0 = -1;
+        for (j = 0; j < n; j++) if (track.t[j] >= o.t0 && track.t[j] < o.t1) { fr.push(j); if (!isNaN(sm[j])) lvv.push(track.lvl[j]); }
+        md = median(lvv);
+        for (a = 0; a <= fr.length; a++) {
+          var low = a < fr.length && track.lvl[fr[a]] < md - 9;
+          if (low && d0 < 0) d0 = a;
+          if (!low && d0 >= 0) {
+            var ta = track.t[fr[d0]], tb = a < fr.length ? track.t[fr[a]] : o.t1;
+            if (tb - ta >= 0.02 && ta - o.t0 >= 0.07 && o.t1 - tb >= 0.07) { if (ta - ps >= 0.05) parts.push([ps, ta]); ps = tb; }
+            d0 = -1;
+          }
+        }
+        if (parts.length) { if (o.t1 - ps >= 0.05) parts.push([ps, o.t1]); if (parts.length > 1) o.parts = parts; }
+      }
+    }
+    return out;
+  }
+
+  /* the record's own pitch line through the phrase, for drawing behind the bars: [[t, midi], ...] */
+  function pitchLine(track, notes) {
+    var out = [], i, k;
+    for (i = 0; i < track.t.length; i += 2) {
+      if (isNaN(track.midi[i]) || track.clarity[i] < 0.75) continue;
+      var t = track.t[i], m = track.midi[i], best = null, bd = 1e9;
+      for (k = 0; k < notes.length; k++) { var d = Math.max(0, notes[k].t0 - t, t - notes[k].t1); if (d < bd) { bd = d; best = notes[k]; } }
+      if (!best || bd > 0.12) continue;
+      m -= 12 * Math.round((m - best.midi) / 12);
+      if (Math.abs(m - best.midi) <= 2.5) out.push([t, m]);
     }
     return out;
   }
@@ -191,17 +229,28 @@
       if (vals.length < 5) return;
       var raw = median(vals), m = Math.round(raw);
       notes = notes.filter(function (o) { var c = (o.t0 + o.t1) / 2; return c < h.from || c > h.to; });
-      notes.push({ t0: h.from, t1: h.to, dur: h.to - h.from, voiced: h.to - h.from, midi: m, raw: raw, target: m + Math.max(-0.2, Math.min(0.2, raw - m)), graded: true, name: noteName(m), steady: 1, loose: false, pinned: true });
+      notes.push({ t0: h.from, t1: h.to, dur: h.to - h.from, voiced: h.to - h.from, midi: m, raw: raw, target: m + Math.max(-0.2, Math.min(0.2, raw - m)), graded: true, quick: false, name: noteName(m), steady: 1, loose: false, pinned: true, parts: null });
       notes.sort(function (p, q) { return p.t0 - q.t0; });
     });
     for (i = 0; i < notes.length; i++) {                      // a neighbour must not run into a pinned note
-      if (i + 1 < notes.length && notes[i].t1 > notes[i + 1].t0) { notes[i].t1 = notes[i + 1].t0; notes[i].dur = notes[i].t1 - notes[i].t0; notes[i].voiced = Math.min(notes[i].voiced, notes[i].dur); if (notes[i].dur < 0.25) notes[i].graded = false; }
+      if (i + 1 < notes.length && notes[i].t1 > notes[i + 1].t0) { notes[i].t1 = notes[i + 1].t0; notes[i].dur = notes[i].t1 - notes[i].t0; notes[i].voiced = Math.min(notes[i].voiced, notes[i].dur); notes[i].quick = notes[i].dur < 0.25; if (notes[i].dur < 0.06) notes[i].graded = false; }
     }
     if (drill.focus != null) {
       var ft = rel(drill.focus), bd = 1e9;
       for (i = 0; i < notes.length; i++) if (notes[i].graded) { var dd = (ft >= notes[i].t0 - 0.1 && ft <= notes[i].t1 + 0.1) ? 0 : Math.abs((notes[i].t0 + notes[i].t1) / 2 - ft); if (dd < bd) { bd = dd; focus = i; } }
     }
-    return { notes: notes, focus: focus };
+    var own = hearSelf(voice, sr, notes);
+    var fnote = focus != null ? notes[focus] : null;
+    for (i = 0; i < notes.length; i++) if (notes[i].graded && !notes[i].pinned && own[i] && own[i].graded && !own[i].ok) notes[i].graded = false;
+    notes = notes.filter(function (o) { return o.graded || !o.quick; });
+    focus = fnote && fnote.graded ? notes.indexOf(fnote) : null;
+    return { notes: notes, focus: focus, line: pitchLine(tr, notes) };
+  }
+  /* the record's own voice through the same listener and grader the singer gets */
+  function hearSelf(voice, sr, notes) {
+    var L = new Listener(sr, notes), step = Math.round(sr / 60), need = L.det.need, end;
+    for (end = need; end <= voice.length; end += step) L.hear(voice, end - need, (end - need / 2) / sr);
+    return gradeRep(notes, toGrid(L.frames, 0.02, 0, voice.length / sr), LEVELS[LEVELS.length - 1]).notes;
   }
 
   /* ---------- slow mode: stretch time without changing pitch (WSOLA) ---------- */
@@ -237,7 +286,7 @@
   }
   /* the same notes on the slowed clock */
   function slowNotes(notes, rate) {
-    return notes.map(function (o) { var c = {}; for (var k in o) c[k] = o[k]; c.t0 = o.t0 / rate; c.t1 = o.t1 / rate; c.dur = o.dur / rate; c.voiced = (o.voiced || o.dur) / rate; return c; });
+    return notes.map(function (o) { var c = {}; for (var k in o) c[k] = o[k]; c.t0 = o.t0 / rate; c.t1 = o.t1 / rate; c.dur = o.dur / rate; c.voiced = (o.voiced || o.dur) / rate; if (o.parts) c.parts = o.parts.map(function (p) { return [p[0] / rate, p[1] / rate]; }); return c; });
   }
 
   /* ---------- live listening: one reading per screen frame while he sings ---------- */
@@ -303,22 +352,22 @@
         for (j = k + 1; j < C.length && T[j] - T[k] <= 0.1; j++) if (Math.abs(C[j] - C[k]) < 120) { acc += C[j]; cnt++; }
         S[k] = acc / cnt;
       }
-      var arr = null, run = 0, heard = 0, sumN = 0, cntN = 0;
+      var arr = null, run = 0, heard = 0, sumN = 0, cntN = 0, needRun = nt.quick ? 2 : 3;
       for (k = 0; k < C.length; k++) {
-        if (T[k] < nt.t0 - early) continue;
+        if (T[k] < nt.t0 - (nt.quick ? 0.12 : early)) continue;
         if (T[k] >= nt.t0 && T[k] <= nt.t1) heard++;
         if (T[k] >= nt.t0 - 0.05 && T[k] <= nt.t1 && Math.abs(C[k]) <= 250) { sumN += C[k]; cntN++; }
-        if (arr === null && T[k] <= nt.t1 + 0.1) { if (Math.abs(S[k]) <= inC) { run++; if (run >= 3) arr = T[k - 2]; } else run = 0; }
+        if (arr === null && T[k] <= nt.t1 + (nt.quick ? 0.08 : 0.1)) { if (Math.abs(S[k]) <= inC) { run++; if (run >= needRun) arr = T[k - needRun + 1]; } else run = 0; }
       }
-      var lag = arr === null ? null : arr - nt.t0, on = 0, sumOn = 0, cntOn = 0, base = Math.max(0.12, nt.voiced || nt.dur);
+      var lag = arr === null ? null : arr - nt.t0, on = 0, sumOn = 0, cntOn = 0, base = Math.max(nt.quick ? 0.08 : 0.12, nt.voiced || nt.dur);
       if (arr !== null) {
         var h0 = Math.max(arr, nt.t0 - 0.10), h1 = h0 + nt.dur;
-        var sc = nt.loose ? Math.max(stayC, 60) : stayC;
+        var sc = nt.loose ? Math.max(stayC, 60) : nt.quick ? Math.max(stayC, 50) : stayC;
         for (k = 0; k < C.length; k++) { if (T[k] < h0) continue; if (T[k] > h1) break; if (Math.abs(S[k]) <= sc) { on += hop; sumOn += C[k]; cntOn++; } }
       }
       var share = Math.min(1, on / base), near = cntN ? sumN / cntN : null, avg = cntOn ? sumOn / cntOn : near;
-      var need = (nt.dur < 0.3 || nt.loose) ? Math.min(stayNeed, 0.3) : stayNeed;
-      var r = { i: i, graded: true, name: nt.name, lag: lag, share: share, cents: avg, near: near, arrived: arr !== null, late: lag !== null && lag > lateMax, heard: heard * hop / nt.dur };
+      var need = (nt.dur < 0.3 || nt.loose || nt.quick) ? Math.min(stayNeed, 0.3) : stayNeed;
+      var r = { i: i, graded: true, name: nt.name, lag: lag, share: share, cents: avg, near: near, arrived: arr !== null, late: lag !== null && lag > (nt.quick ? Math.min(lateMax, 0.15) : lateMax), heard: heard * hop / nt.dur };
       r.ok = r.arrived && !r.late && share >= need;
       if (r.ok) { r.why = "ok"; cleared++; }
       else if (r.heard < 0.2 && !r.arrived) r.why = "silent";
@@ -327,9 +376,11 @@
       else r.why = (near !== null && near < -20) ? "flat" : (near !== null && near > 20) ? "sharp" : "fell off";
       res.push(r);
     }
-    var share2 = graded ? cleared / graded : 0, pass = graded > 0 && share2 >= passShare - 1e-9;
+    var share2 = graded ? cleared / graded : 0, pass = graded > 0 && share2 >= passShare - 1e-9, hg = 0, hc = 0;
+    for (i = 0; i < res.length; i++) if (res[i].graded && !notes[i].quick) { hg++; if (res[i].ok) hc++; }
+    if (pass && hg && hc / hg < passShare - 1e-9) pass = false;
     if (pass && opts.focus != null && res[opts.focus] && res[opts.focus].graded && !res[opts.focus].ok) pass = false;
-    return { notes: res, cleared: cleared, graded: graded, share: share2, pass: pass };
+    return { notes: res, cleared: cleared, graded: graded, share: share2, pass: pass, held: hg, heldCleared: hc };
   }
 
   /* the most common way he missed in a rep, and the first note it happened on */

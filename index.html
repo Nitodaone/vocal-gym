@@ -62,6 +62,8 @@
   .dots i { width: 11px; height: 11px; border-radius: 50%; border: 1.5px solid var(--line); display: block; }
   .dots i.p { background: var(--good); border-color: var(--good); } .dots i.f { background: var(--bad); border-color: var(--bad); } .dots i.s { background: var(--mute); border-color: var(--mute); }
   .phase { font-size: 34px; font-weight: 800; letter-spacing: -.01em; margin: 14px 0 8px; min-height: 42px; }
+  .phase.count { color: var(--acc); font-size: 46px; line-height: 42px; }
+  .ctrls button.go { background: var(--acc); color: #111; border-color: var(--acc); }
   .phase.call { color: var(--mute); } .phase.resp { color: var(--acc); } .phase.good { color: var(--good); } .phase.bad { color: var(--bad); }
   #lane { width: 100%; height: clamp(210px, 36vh, 340px); background: var(--panel); border: 1px solid var(--line); border-radius: 14px; display: block; }
   .tuner { position: relative; height: 34px; margin-top: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
@@ -91,7 +93,7 @@
 </head>
 <body>
 <div id="app"></div>
-<script src="engine.js?v=2"></script>
-<script src="app.js?v=2"></script>
+<script src="engine.js?v=3"></script>
+<script src="app.js?v=3"></script>
 </body>
 </html>

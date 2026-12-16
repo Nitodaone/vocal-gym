@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0c0c0d">
+<title>Vocal Gym · Ear</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230c0c0d'/%3E%3Crect x='6' y='14' width='9' height='5' rx='2.5' fill='%23ffcf33'/%3E%3Crect x='17' y='8' width='9' height='5' rx='2.5' fill='%23ffcf33'/%3E%3C/svg%3E">
+<style>
+  :root { --bg: #0c0c0d; --panel: #17171a; --line: #2b2b30; --ink: #f4f1ea; --mute: #9d998f; --acc: #ffcf33; --good: #49d680; --bad: #ff5d4d; --warn: #ffa23a; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--ink); font: 16px/1.4 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif; -webkit-text-size-adjust: 100%; touch-action: manipulation; overscroll-behavior-y: none; }
+  #app { max-width: 520px; margin: 0 auto; padding: calc(env(safe-area-inset-top) + 14px) 18px calc(env(safe-area-inset-bottom) + 26px); min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
+  .bar { display: flex; justify-content: space-between; align-items: center; min-height: 32px; }
+  .brand { font-weight: 800; letter-spacing: .16em; font-size: 12px; color: var(--mute); }
+  .bar a { color: var(--mute); font-size: 13px; text-underline-offset: 3px; }
+  .mode { font-size: 12px; letter-spacing: .16em; font-weight: 800; color: var(--mute); margin-top: 34px; text-transform: uppercase; min-height: 17px; }
+  #word { font-size: 54px; line-height: 1.02; font-weight: 800; letter-spacing: -.02em; margin: 6px 0 10px; min-height: 112px; }
+  #word.good { color: var(--good); } #word.bad { color: var(--bad); } #word.warn { color: var(--warn); } #word.call { color: var(--mute); } #word.sing { color: var(--acc); }
+  #sub { color: var(--mute); font-size: 16px; min-height: 46px; }
+  .tally { display: flex; gap: 26px; margin-top: 18px; border-top: 1px solid var(--line); padding-top: 16px; }
+  .tally div { font-size: 13px; color: var(--mute); letter-spacing: .04em; }
+  .tally b { display: block; font-size: 26px; color: var(--ink); font-weight: 800; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
+  .spacer { flex: 1; min-height: 20px; }
+  .btn { display: block; width: 100%; border: 0; border-radius: 14px; padding: 22px 16px; font: inherit; font-weight: 800; font-size: 20px; letter-spacing: .03em; background: var(--acc); color: #111; text-align: center; }
+  .btn.stop { background: transparent; color: var(--ink); border: 1.5px solid var(--line); }
+  details { margin-top: 18px; border-top: 1px solid var(--line); }
+  summary { list-style: none; padding: 14px 0; font-size: 12px; letter-spacing: .16em; font-weight: 800; color: var(--mute); text-transform: uppercase; }
+  summary::-webkit-details-marker { display: none; }
+  .kv { display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--line); font-size: 15px; gap: 12px; }
+  .kv > span:first-child { color: var(--mute); }
+  .seg { display: flex; border: 1.5px solid var(--line); border-radius: 12px; overflow: hidden; }
+  .seg button { background: none; border: 0; color: var(--mute); font: inherit; font-weight: 700; padding: 10px 13px; min-width: 46px; }
+  .seg button.on { background: var(--ink); color: #111; }
+  .step { display: flex; align-items: center; gap: 10px; }
+  .step button { width: 42px; height: 40px; border-radius: 10px; border: 1.5px solid var(--line); background: none; color: var(--ink); font: inherit; font-weight: 800; font-size: 18px; }
+  .step b { min-width: 42px; text-align: center; font-variant-numeric: tabular-nums; }
+  .note { color: var(--mute); font-size: 13px; margin: 12px 0 0; line-height: 1.45; }
+  .link { background: none; border: 0; color: var(--mute); font: inherit; font-size: 13px; padding: 14px 0 0; text-decoration: underline; text-underline-offset: 3px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="bar"><span class="brand">VOCAL GYM · EAR</span><a href="./">Daily session</a></div>
+  <div class="mode" id="mode">By ear. Nothing to watch.</div>
+  <div id="word">Ready.</div>
+  <div id="sub">It sings a note. You sing it back and hold it. It tells you out loud if you hit it. Then it mixes in runs. No timer: stop when you want.</div>
+  <div class="tally"><div><b id="tHolds">0/0</b>holds hit</div><div><b id="tRuns">0/0</b>runs clean</div><div><b id="tTime">0:00</b>this session</div></div>
+  <div class="spacer"></div>
+  <button class="btn" id="go" type="button">START</button>
+  <details id="set">
+    <summary>Settings and weak notes</summary>
+    <div class="kv"><span>Lowest note</span><span class="step"><button type="button" id="loDn" aria-label="Lowest note down">−</button><b id="loV"></b><button type="button" id="loUp" aria-label="Lowest note up">+</button></span></div>
+    <div class="kv"><span>Highest note</span><span class="step"><button type="button" id="hiDn" aria-label="Highest note down">−</button><b id="hiV"></b><button type="button" id="hiUp" aria-label="Highest note up">+</button></span></div>
+    <div class="kv"><span>Hold each note</span><span class="seg" id="segHold"><button type="button" data-v="3">3 s</button><button type="button" data-v="4">4 s</button><button type="button" data-v="5">5 s</button></span></div>
+    <div class="kv"><span>A hit is within</span><span class="seg" id="segStrict"><button type="button" data-v="10">10</button><button type="button" data-v="15">15</button><button type="button" data-v="20">20</button></span></div>
+    <div class="kv"><span>Verdicts</span><span class="seg" id="segVoice"><button type="button" data-v="1">Spoken</button><button type="button" data-v="0">Sounds</button></span></div>
+    <div class="kv"><span>On a miss, play my note then the right one</span><span class="seg" id="segCmp"><button type="button" data-v="1">On</button><button type="button" data-v="0">Off</button></span></div>
+    <div class="kv"><span>Run speed</span><span class="step"><button type="button" id="lvDn" aria-label="Runs slower">−</button><b id="lvV"></b><button type="button" id="lvUp" aria-label="Runs faster">+</button></span></div>
+    <p class="note" id="weak"></p>
+    <p class="note">Sounds mode: two bright ticks is a hit, a low thud is flat, a high tick is sharp. Holds are judged in cents. Runs are judged on right note or wrong note.</p>
+    <button class="link" id="reset" type="button">Clear my ear-trainer history</button>
+  </details>
+</div>
+<script src="engine.js?v=5"></script>
+<script src="ear-core.js?v=1"></script>
+<script src="ear.js?v=1"></script>
+</body>
+</html>

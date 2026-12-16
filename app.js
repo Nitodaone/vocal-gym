@@ -296,9 +296,11 @@ function viewHome() {
   h += '<div class="spacer"></div>';
   if (d.step === "done") h += '<button class="btn" id="go">KEEP GOING</button>';
   else h += '<button class="btn" id="go"' + (missing.length ? " disabled" : "") + ">" + (at > 0 ? "RESUME" : "START") + "</button>";
+  h += '<button class="btn ghost small" id="ear">Ear trainer: pitch by ear, no timer</button>';
   render(h);
   bindFiles();
   $("#go").onclick = () => { ensureCtx(); goStep(); };
+  $("#ear").onclick = () => { location.href = "ear.html"; };
 }
 function filesCard(songs) {
   return '<div class="card"><b>Load your practice files</b><p class="sub" style="margin:6px 0 0">One time. Pick them from Files; they stay on this phone.</p><ul class="files">' +

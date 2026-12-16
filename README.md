@@ -12,6 +12,9 @@ A phone-first singing practice app. The original singer sings a phrase, the band
 - `engine.js`: pitch detection, ghost notes, slow mode and grading; also runs under Node for testing
 - `takemap.js`: scores a full take on the device and picks the weakest phrases (loaded only when asked for)
 - `homework.json`: the day's plan (which phrases, in what order)
+- `ear.html`, `ear.js`, `ear-core.js`: the ear trainer. It sings a note, the singer sings it back and holds it, and it says the verdict out loud
+  (hit, flat, sharp); then short runs, judged on right note or wrong note. No timer, nothing to watch. All notes are made on the device;
+  `ear-core.js` (the judging) also runs under Node for testing
 
 ## Credits
 

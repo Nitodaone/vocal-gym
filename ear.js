@@ -1,22 +1,41 @@
-/* vocal-gym ear trainer: the session. One tap, no timer. It sings a note on "ah", he sings it back and holds it, it says the verdict out loud.
-   A few holds, then a few runs in a new key, and round again until he stops. Nothing to watch: the screen only repeats what was said.
+/* vocal-gym ear trainer: the session.
+   One thing at a time, always in this order: it says the note's name, plays it on a piano, then listens while he sings it back and
+   holds it; a click says "long enough", then it says the verdict. A few holds, then a few runs in a new key, round again until he stops.
+
+   Two rules keep it from tripping over itself on a phone:
+   - Every sound it makes (piano, spoken words, cues) goes through the one audio clock and is queued behind whatever is still sounding,
+     so two sounds can never land on top of each other. The spoken words are recorded clips (say/), not the phone's speech engine:
+     that engine runs on its own clock, so its words cannot be queued with the notes (the first build overlapped and dropped sounds on an iPhone).
+   - It only listens when it is making no sound of its own, and only a sound that lasts counts as him singing. A cough, a word or the
+     tail of the piano note is ignored, never answered.
    Judging lives in ear-core.js; pitch detection is the app's own engine.js. Nothing here leaves the phone. */
 (function () {
   "use strict";
   const VG = window.VG, EAR = window.EAR, $ = s => document.querySelector(s);
   const Q = (() => { const o = {}; location.search.replace(/^\?/, "").split("&").forEach(p => { if (!p) return; const kv = p.split("="); o[decodeURIComponent(kv[0])] = decodeURIComponent(kv[1] || ""); }); return o; })();
-  /* test hooks: sim = a built-in singer (cents off, or "rand"), fast = short holds, note/level/holds/runs = force a value, auto = start without the tap */
+  /* test hooks: sim = a built-in singer (cents off, or "rand"), fast = short holds, auto = start without the tap, loop = the listener also hears the
+     speaker (as a phone mic does), blip = a short noise before the real note, short = he lets go after that many seconds, silent = he never sings,
+     early = he starts singing before it has opened up,
+     note/level/holds/runs/mode/voice = force a value */
   const SIM = Q.sim != null ? Q.sim : null, FAST = Q.fast === "1";
-  const KEY = "vg.ear.v1", NHOLDS = +Q.holds || 5, NRUNS = +Q.runs || 3, REFLEN = FAST ? 0.5 : 1.3, GAP = 0.25;
-  const fresh = () => ({ v: 1, lo: 50, hi: 67, hold: 4, strict: 15, voice: true, compare: true, notes: {}, run: { level: 0, clean: 0, miss: 0 }, tot: { holds: 0, hits: 0, runs: 0, clean: 0 } });
+  const KEY = "vg.ear.v1", VER = "2", NHOLDS = +Q.holds || 5, NRUNS = +Q.runs || 3, LO = 43, HI = 77;
+  const REFLEN = FAST ? 0.5 : 1.6;      // how long the piano holds the note
+  const GUARD = 0.35;                   // silence after its own last sound before it starts listening
+  const PATIENCE = FAST ? 3 : 7;        // how long it waits for him to start
+  const GAPMAX = 0.6;                   // a break in his note shorter than this is still the same note
+  const MINNOTE = 1.0;                  // anything shorter is not a note: ignored, never scolded
+  const fresh = () => ({ v: 1, lo: 50, hi: 67, hold: 4, strict: 15, voice: true, compare: true, mode: "both", sayName: true, ref: "piano", seen: 0, notes: {}, run: { level: 0, clean: 0, miss: 0 }, tot: { holds: 0, hits: 0, runs: 0, clean: 0 } });
   let S = (() => { try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.v === 1) return Object.assign(fresh(), s); } catch (e) {} return fresh(); })();
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} };
-  if (Q.level != null) S.run.level = +Q.level;
-  const LOG = []; window.__ear = { log: LOG, state: () => S };
-  const log = (k, d) => { LOG.push(Object.assign({ k, at: Date.now() }, d || {})); };
+  const fit = () => { S.lo = Math.max(LO, Math.min(S.lo, HI - 7)); S.hi = Math.max(S.lo + 7, Math.min(S.hi, HI)); if (["both", "holds", "runs"].indexOf(S.mode) < 0) S.mode = "both"; if (S.ref !== "voice") S.ref = "piano"; };
+  fit();
+  if (Q.level != null) S.run.level = +Q.level; if (Q.mode) S.mode = Q.mode; if (Q.voice != null) S.voice = Q.voice === "1"; if (Q.compare != null) S.compare = Q.compare === "1"; if (Q.ref) S.ref = Q.ref;
+  const NEED = () => FAST ? 2 : S.hold;
+  const LOG = [], TL = []; window.__ear = { log: LOG, tl: TL, state: () => S };
+  const log = (k, d) => { LOG.push(Object.assign({ k, at: Date.now(), t: AC ? Math.round(AC.currentTime * 1000) / 1000 : 0 }, d || {})); if (LOG.length > 3000) LOG.splice(0, 1000); };
 
   /* ---------- audio ---------- */
-  let AC = null, out = null, mic = null, an = null, buf = null, det = null, simBus = null, wakeL = null, wave = null, noise = null;
+  let AC = null, out = null, mic = null, micNode = null, an = null, buf = null, det = null, simBus = null, wakeL = null, wave = null, noise = null;
   function ctx() {
     if (!AC) { const C = window.AudioContext || window.webkitAudioContext; AC = new C({ latencyHint: "interactive" }); out = AC.createGain(); out.gain.value = 1; out.connect(AC.destination); }
     if (AC.state !== "running") { try { AC.resume(); } catch (e) {} }
@@ -27,21 +46,58 @@
     const z = AC.createGain(); z.gain.value = 0; an.connect(z); z.connect(AC.destination);     // keeps the analyser running on Safari
     buf = new Float32Array(an.fftSize);
   }
-  const micLive = () => mic && mic.active && mic.getAudioTracks()[0] && mic.getAudioTracks()[0].readyState === "live";
-  /* must be called from a tap */
+  const micLive = () => !!(mic && mic.active && mic.getAudioTracks()[0] && mic.getAudioTracks()[0].readyState === "live" && !mic.getAudioTracks()[0].muted);
+  const heard = () => SIM != null ? !!an : micLive();
+  /* must be called from a tap. The mic is asked for once and then kept for as long as the page is in front, so START and STOP never ask again. */
   async function audio() {
-    ctx();
-    if (an && (SIM != null || micLive())) return;
-    if (SIM != null) { analyser(); simBus = AC.createGain(); simBus.connect(an); if (Q.loop === "1") out.connect(an); return; }
+    ctx(); if (!an) analyser();
+    if (SIM != null) { if (!simBus) { simBus = AC.createGain(); simBus.connect(an); if (Q.loop === "1") out.connect(an); } return; }
+    if (micLive()) return;
+    dropMic();
     try { if (navigator.audioSession) navigator.audioSession.type = "play-and-record"; } catch (e) {}
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error("This browser won't give a web page the mic. Open the link in Safari.");
     mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } });
-    ctx(); analyser(); AC.createMediaStreamSource(mic).connect(an);
+    const tr = mic.getAudioTracks()[0]; if (tr) { tr.onended = micChip; tr.onmute = micChip; tr.onunmute = micChip; }
+    ctx(); micNode = AC.createMediaStreamSource(mic); micNode.connect(an);
   }
+  function dropMic() { try { if (micNode) micNode.disconnect(); } catch (e) {} micNode = null; try { if (mic) mic.getTracks().forEach(t => t.stop()); } catch (e) {} mic = null; }
   function wake(on) { try { if (on && navigator.wakeLock) navigator.wakeLock.request("screen").then(l => { wakeL = l; }).catch(() => {}); else if (!on && wakeL) { wakeL.release(); wakeL = null; } } catch (e) {} }
+  const lat = () => Math.min(0.4, (AC.outputLatency || 0) + (AC.baseLatency || 0));
 
-  /* a sung "ah": a voice-like source (harmonics falling off like a voice, not a buzzy saw) through the three formants of a man's "ah".
-     seq: [{m: midi, d: seconds}], sung legato. Returns the time it has died away. */
+  /* ---------- the sounds it can make: fetched when the page opens, decoded on the first START ---------- */
+  const PN = ["C", "Db", "D", "Eb", "E", "F", "Gb", "G", "Ab", "A", "Bb", "B"];
+  /* FluidR3 GM acoustic grand (CC BY 3.0), C3 to C5. Each sample is a little sharp; these are the cents, measured through this page's own listener. */
+  const OFF = { 48: 12, 49: 11, 50: 10, 51: 7, 52: 7, 53: 6, 54: 6, 55: 10, 56: 10, 57: 10, 58: 10, 59: 12, 60: 11, 61: 11, 62: 10, 63: 21, 64: 21, 65: 22, 66: 20, 67: 5, 68: 5, 69: 5, 70: 5, 71: 18, 72: 19 };
+  /* what is still left after that, note by note (and for the notes above C5, which are the C5 sample sped up): the piano against an exact tone, both read by the listener */
+  const TRIM = { 47: 0.9, 51: -0.8, 53: -0.8, 54: -0.9, 58: 0.9, 60: 1.2, 61: 1.4, 64: 0.9, 65: 2.5, 66: 2.5, 68: 1.0, 69: 1.2, 71: 2.1, 72: 4.0, 73: 4.6, 74: 6.9, 75: 8.0, 76: 7.7, 77: 8.1 };
+  const P = {}; let SAY = null, CLIPS = null, rawP = null, rawS = null, SAYGAIN = 1;
+  const grab = (u, json) => fetch(u).then(r => { if (!r.ok) throw new Error("load " + u); return json ? r.json() : r.arrayBuffer(); });
+  function prefetch() {
+    rawP = {}; for (let m = 48; m <= 72; m++) { rawP[m] = grab("piano/" + PN[m % 12] + (Math.floor(m / 12) - 1) + ".mp3"); rawP[m].catch(() => {}); }
+    rawS = Promise.all([grab("say/say.mp3?v=" + VER), grab("say/say.json?v=" + VER, true)]); rawS.catch(() => {});
+  }
+  const decode = ab => new Promise((res, rej) => { try { const p = AC.decodeAudioData(ab, res, rej); if (p && p.catch) p.catch(rej); } catch (e) { rej(e); } });
+  async function loadSounds() {
+    if (!rawP) prefetch();
+    for (let m = 48; m <= 72; m++) if (!P[m]) { const b = await decode(await rawP[m]), x = b.getChannelData(0); let pk = 1e-6; for (let i = 0; i < x.length; i++) { const a = Math.abs(x[i]); if (a > pk) pk = a; } P[m] = { buf: b, g: 0.8 / pk }; }
+    if (!SAY) { const r = await rawS; SAY = await decode(r[0]); CLIPS = r[1].clips; if (r[1].gain) SAYGAIN = r[1].gain; }
+  }
+
+  /* ---------- the queue: one sound at a time ---------- */
+  let busy = 0; const live = new Set();
+  const next = (gap, lead) => Math.max(AC.currentTime + (lead == null ? 0.05 : lead), busy + (gap == null ? 0.05 : gap));
+  function took(k, a, b, x) { busy = Math.max(busy, b); TL.push({ k, a, b, x: x == null ? null : x }); if (TL.length > 4000) TL.splice(0, 1000); return b; }
+  function track(src) { live.add(src); src.onended = () => { live.delete(src); }; }
+  function hush() { live.forEach(s => { try { s.stop(); } catch (e) {} }); live.clear(); if (AC) busy = AC.currentTime; }
+
+  /* one piano note at any pitch, fractions of a semitone included: the nearest sample, tuned by its playback speed. Returns when it has died away. */
+  function pnote(when, midi, dur, level) {
+    const s = Math.max(48, Math.min(72, Math.round(midi))), smp = P[s], cents = (midi - s) * 100 - (OFF[s] || 0) + (TRIM[Math.round(midi)] || 0);
+    const src = AC.createBufferSource(), g = AC.createGain(); src.buffer = smp.buf; src.playbackRate.value = Math.pow(2, cents / 1200);
+    const lv = smp.g * (level || 1), end = when + dur; g.gain.setValueAtTime(lv, when); g.gain.setValueAtTime(lv, end); g.gain.linearRampToValueAtTime(0, end + 0.16);
+    src.connect(g); g.connect(out); src.start(when); src.stop(end + 0.18); track(src); return end + 0.18;
+  }
+  /* the other reference sound, off by default: a sung "ah" (voice-like harmonics through the three formants of a man's "ah"). seq: [{m, d}], legato. */
   function ah(when, seq, level) {
     if (!wave) { const n = 48, re = new Float32Array(n), im = new Float32Array(n); for (let k = 1; k < n; k++) im[k] = 1 / Math.pow(k, 1.55); wave = AC.createPeriodicWave(re, im); }
     const o = AC.createOscillator(), g = AC.createGain(), mix = AC.createGain(); o.setPeriodicWave(wave);
@@ -51,9 +107,51 @@
     let t = when; o.frequency.setValueAtTime(VG.midiToHz(seq[0].m), when);
     seq.forEach((n, i) => { if (i) { o.frequency.setValueAtTime(VG.midiToHz(seq[i - 1].m), t); o.frequency.exponentialRampToValueAtTime(VG.midiToHz(n.m), t + 0.03); } t += n.d; });
     const lv = 0.5 * (level || 1); g.gain.setValueAtTime(0.0001, when); g.gain.exponentialRampToValueAtTime(lv, when + 0.05); g.gain.setValueAtTime(lv, t - 0.03); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.12);
-    o.start(when); o.stop(t + 0.16); return t + 0.14;
+    o.start(when); o.stop(t + 0.16); track(o); return t + 0.16;
   }
-  /* test singer: a plain tone straight into the listener, never to the speaker */
+  /* the note (or run) he has to sing, queued behind whatever is still sounding. Returns the time it ends. */
+  function ref(seq, level, gap) {
+    const when = next(gap == null ? 0.12 : gap); let t = when, end = when;
+    if (S.ref === "voice") end = ah(when, seq, level); else { const lv = (level || 1) * (seq.length > 1 ? 0.85 : 1); seq.forEach(n => { end = pnote(t, n.m, n.d, lv); t += n.d; }); }    // a run's notes overlap a little, so each sits a touch lower
+    return took("ref", when, end, seq.length);
+  }
+  /* a recorded word or phrase, queued. Returns the time it ends, or null when the voice is off. */
+  function say(name, gap) {
+    const c = CLIPS && CLIPS[name]; if (!S.voice || !c || !SAY) return null;
+    const when = next(gap), src = AC.createBufferSource(), g = AC.createGain(); src.buffer = SAY; g.gain.value = SAYGAIN; src.connect(g); g.connect(out);
+    src.start(when, c[0], c[1]); track(src); return took("say", when, when + c[1], name);
+  }
+  /* cues made of noise, not notes, so they never plant a pitch in his ear */
+  function burst(when, dur, type, freq, gain) {
+    if (!noise) { noise = AC.createBuffer(1, AC.sampleRate, AC.sampleRate); const d = noise.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
+    const s = AC.createBufferSource(), f = AC.createBiquadFilter(), g = AC.createGain(); s.buffer = noise; f.type = type; f.frequency.value = freq; f.Q.value = 0.9;
+    g.gain.setValueAtTime(gain, when); g.gain.exponentialRampToValueAtTime(0.0001, when + dur); s.connect(f); f.connect(g); g.connect(out); s.start(when, Math.random() * 0.4, dur + 0.02); track(s);
+  }
+  function cue(kind, gap) {
+    if (kind === "click") { const t = next(0, 0.015); burst(t, 0.05, "bandpass", 1700, 2.2); burst(t, 0.025, "highpass", 4500, 0.7); return took("click", t, t + 0.07); }   // long enough: let go
+    const t = next(gap); let d;                                                                 // the rest stand in for words when the voice is off
+    if (kind === "hit" || kind === "clean") { burst(t, 0.05, "highpass", 3200, 0.5); burst(t + 0.11, 0.07, "highpass", 3200, 0.6); d = 0.3; }
+    else if (/flat/.test(kind)) { burst(t, 0.22, "lowpass", 190, 1.6); d = 0.35; }
+    else if (/sharp/.test(kind)) { burst(t, 0.07, "bandpass", 5200, 0.9); d = 0.25; }
+    else if (kind === "tick") { burst(t, 0.03, "highpass", 2500, 0.18); d = 0.06; }
+    else { burst(t, 0.16, "lowpass", 260, 1.2); burst(t + 0.2, 0.16, "lowpass", 260, 1.2); d = 0.45; }
+    return took("cue", t, t + d, kind);
+  }
+
+  /* ---------- waiting on the audio clock, so a stalled phone delays the session instead of scrambling it ---------- */
+  const sleep = s => new Promise(r => setTimeout(r, Math.max(0, s) * 1000));
+  const alive = id => RUN === id;
+  async function untilAC(t, id) {
+    let stuck = 0;
+    while (alive(id) && AC.currentTime < t) {
+      if (AC.state !== "running") { try { AC.resume(); } catch (e) {} stuck += 50; if (stuck > 3000) { halt(id, "SOUND CUT OFF", "Something else took the phone's audio. Tap START."); return; } await sleep(0.05); continue; }
+      stuck = 0; await sleep(Math.min(0.05, Math.max(0.004, t - AC.currentTime)));
+    }
+  }
+  async function wait(e, id) { if (e != null) await untilAC(e, id); return alive(id); }
+  async function tell(id, kind, clip, gap) { log("tell", { kind, clip }); let e = say(clip, gap); if (e == null) e = cue(kind, gap); await untilAC(e, id); return alive(id); }   // say it; with the voice off, the sound for it
+
+  /* ---------- test singer: a plain tone straight into the listener, never to the speaker ---------- */
   function simSing(when, seq, cents) {
     const o = AC.createOscillator(), g = AC.createGain(); o.type = "triangle"; o.connect(g); g.connect(simBus); let t = when;
     o.frequency.setValueAtTime(VG.midiToHz(seq[0].m + cents / 100), when);
@@ -61,192 +159,282 @@
     g.gain.setValueAtTime(0.0001, when); g.gain.exponentialRampToValueAtTime(0.3, when + 0.03); g.gain.setValueAtTime(0.3, t - 0.03); g.gain.exponentialRampToValueAtTime(0.0001, t); o.start(when); o.stop(t + 0.05);
   }
   const simCents = () => SIM === "rand" ? [0, 0, 5, -8, -22, 26, -40, 45][Math.floor(Math.random() * 8)] : +SIM || 0;
-
-  /* verdict sounds for when the phone will not speak: noise, not notes, so they do not plant a pitch in his ear */
-  function burst(when, dur, type, freq, gain) {
-    if (!noise) { noise = AC.createBuffer(1, AC.sampleRate, AC.sampleRate); const d = noise.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; }
-    const s = AC.createBufferSource(), f = AC.createBiquadFilter(), g = AC.createGain(); s.buffer = noise; f.type = type; f.frequency.value = freq; f.Q.value = 0.9;
-    g.gain.setValueAtTime(gain, when); g.gain.exponentialRampToValueAtTime(0.0001, when + dur); s.connect(f); f.connect(g); g.connect(out); s.start(when, Math.random() * 0.4, dur + 0.02);
-  }
-  function earcon(kind) {
-    const t = AC.currentTime + 0.03;
-    if (kind === "hit" || kind === "clean") { burst(t, 0.05, "highpass", 3200, 0.5); burst(t + 0.11, 0.07, "highpass", 3200, 0.6); return 0.3; }
-    if (/flat/.test(kind)) { burst(t, 0.22, "lowpass", 190, 1.6); return 0.35; }
-    if (/sharp/.test(kind)) { burst(t, 0.07, "bandpass", 5200, 0.9); return 0.25; }
-    if (kind === "tick") { burst(t, 0.03, "highpass", 2500, 0.18); return 0.05; }
-    burst(t, 0.16, "lowpass", 260, 1.2); burst(t + 0.2, 0.16, "lowpass", 260, 1.2); return 0.45;
+  function simPlan(openAt, seq) {
+    if (Q.silent === "1") return; let t = Q.early === "1" ? AC.currentTime + 0.03 : openAt + 0.35;      // early: he comes in the moment the piano stops, before it has opened up
+    if (Q.blip === "1") { simSing(openAt + 0.1, [{ m: seq[0].m, d: 0.25 }], 0); t = openAt + 1.3; }
+    if (Q.short) seq = [{ m: seq[0].m, d: +Q.short }];
+    simSing(t, seq, simCents()); log("sim", { at: t - openAt });
   }
 
-  /* ---------- talking ---------- */
-  const canSpeak = "speechSynthesis" in window && typeof SpeechSynthesisUtterance !== "undefined"; let mute = 0, keep = null, spoke = 0;
-  function speak(text) {                                       // resolves true when the words were spoken, false when the phone stayed silent
-    return new Promise(res => {
-      let done = false, started = false; const fin = () => { if (!done) { done = true; res(started); } };
-      try {
-        const u = new SpeechSynthesisUtterance(text); u.lang = "en-US"; u.rate = 1.08; u.onstart = () => { started = true; spoke++; }; u.onend = fin; u.onerror = fin; keep = u;
-        speechSynthesis.cancel(); speechSynthesis.speak(u);
-        setTimeout(() => { if (!started) { mute++; try { speechSynthesis.cancel(); } catch (e) {} fin(); } }, spoke ? 1300 : 2600);      // the first words can take a moment while the voice loads
-        setTimeout(fin, 1500 + text.length * 80);
-      } catch (e) { mute++; fin(); }
-    });
-  }
-  const sleep = s => new Promise(r => setTimeout(r, Math.max(0, s) * 1000));
-  const until = t => sleep(t - AC.currentTime);
-  async function tell(kind, text) {                            // say it; if the phone will not speak, make the sound for it
-    log("tell", { kind, text });
-    if (S.voice && canSpeak && mute < 2 && SIM == null) { if (await speak(text)) return; }
-    await sleep(earcon(kind));
-  }
-
-  /* ---------- screen (words only) ---------- */
+  /* ---------- screen ---------- */
   function show(cls, word, sub) { const w = $("#word"); w.className = cls || ""; w.textContent = word; if (sub != null) $("#sub").textContent = sub; }
+  function big(text, small) { const n = $("#note"); n.textContent = text; n.classList.toggle("small", !!small); }
+  function bar(x) { const b = $("#bar"); b.classList.toggle("on", x >= 0); if (x >= 0) b.firstElementChild.style.width = Math.round(Math.min(1, x) * 100) + "%"; }
+  function micChip() { const on = heard(), m = $("#mic"); m.classList.toggle("on", on); if (!on) m.classList.remove("hear"); m.querySelector("b").textContent = on ? "MIC ON" : "MIC OFF"; }
+  const hear = on => { $("#mic").classList.toggle("hear", !!on); };
   const mmss = s => Math.floor(s / 60) + ":" + (s % 60 < 10 ? "0" : "") + Math.floor(s % 60);
-  function tally() {
-    $("#tHolds").textContent = ses.hits + "/" + ses.holds; $("#tRuns").textContent = ses.clean + "/" + ses.runs; $("#tTime").textContent = mmss(ses.t0 ? (Date.now() - ses.t0) / 1000 : 0);
-  }
+  function tally() { $("#tHolds").textContent = ses.hits + "/" + ses.holds; $("#tRuns").textContent = ses.clean + "/" + ses.runs; $("#tTime").textContent = mmss(ses.t0 ? (Date.now() - ses.t0) / 1000 : 0); }
+  const SEGS = [["#segHold", () => S.hold], ["#segStrict", () => S.strict], ["#segVoice", () => S.voice ? 1 : 0], ["#segName", () => S.sayName ? 1 : 0], ["#segCmp", () => S.compare ? 1 : 0], ["#segRef", () => S.ref], ["#segMode", () => S.mode]];
   function settings() {
     $("#loV").textContent = VG.noteName(S.lo); $("#hiV").textContent = VG.noteName(S.hi); $("#lvV").textContent = (S.run.level + 1) + " of " + EAR.RUNS.length;
-    [["#segHold", S.hold], ["#segStrict", S.strict], ["#segVoice", S.voice ? 1 : 0], ["#segCmp", S.compare ? 1 : 0]].forEach(x => { document.querySelectorAll(x[0] + " button").forEach(b => b.classList.toggle("on", +b.dataset.v === +x[1])); });
+    SEGS.forEach(x => { document.querySelectorAll(x[0] + " button").forEach(b => b.classList.toggle("on", b.dataset.v === String(x[1]()))); });
     const rows = Object.keys(S.notes).map(m => { const r = S.notes[m].r || []; return { m: +m, n: r.length, hit: r.reduce((a, b) => a + b, 0) }; }).filter(x => x.n >= 4).sort((a, b) => a.hit / a.n - b.hit / b.n).slice(0, 4);
     $("#weak").textContent = rows.length ? "Your weakest notes lately: " + rows.map(x => VG.noteName(x.m) + " " + x.hit + " of " + x.n).join(", ") + ". They come up more often." : "After a few rounds your weakest notes show here, and they come up more often.";
   }
 
-  let running = false;
-
   /* ---------- listening ---------- */
-  let RUN = 0, quiet = 0, ses = { holds: 0, hits: 0, runs: 0, clean: 0, t0: 0, marks: 0 };
-  /* he put it down without tapping stop: three turns of silence in a row and it pauses itself */
-  async function wentQuiet(id, v) { if (v !== "silent") { quiet = 0; return false; } if (++quiet < 3 || !alive(id)) return false; await tell("other", "Pausing."); if (alive(id)) { running = false; stop("Paused."); } return true; }
-  const alive = id => RUN === id;
-  function frame(range, target) {                              // one pitch reading from the last 64 ms of the mic
+  let running = false, starting = false, RUN = 0, quiet = 0, ses = { holds: 0, hits: 0, runs: 0, clean: 0, t0: 0, marks: 0 };
+  function frame(target, range) {                              // one pitch reading from the last 64 ms of the mic
     an.getFloatTimeDomainData(buf);
     const p = target != null ? det.detectNear(buf, buf.length - det.need, target, 3.5) : det.detect(buf, buf.length - det.need, range);
     return p && p.clarity >= 0.75 ? p : null;
   }
-  /* wait for him to start, then follow the note until he has held it long enough or stopped */
-  function listenHold(id, note) {
+  /* How loud a sound has to be to count as him starting. Two things could be mistaken for him:
+     - the tail of its own piano note, still dying away in the room when it opens up. The listener notes how loud the last moment before
+       opening was, and for a fraction of a second he has to be over that. The bar falls away fast, so if that sound was him coming in
+       early, he is counted a tenth of a second later instead of never;
+     - a steady hum in the room. The room is measured in the quiet before each note (the lowest of the last three readings, in case he
+       was humming through one), and he has to be over it. That bar is capped low, so it can never lock out a real voice. */
+  const rooms = []; let room = 0;
+  function sniff() { if (!an || AC.currentTime - busy < 0.2 + lat()) return; an.getFloatTimeDomainData(buf); det.load(buf, buf.length - det.need); rooms.push(det.rms || 0); if (rooms.length > 3) rooms.shift(); room = Math.min.apply(null, rooms); }
+  function gate() { let hi = 0; return { feed: r => { if (r > hi) hi = r; }, hi: () => hi, at: dt => Math.max(0.003, Math.min(0.02, 1.5 * room), 2 * hi * Math.exp(-dt / 0.15)) }; }
+  /* A stalled audio clock would leave a listener waiting forever; this notices and stops the session with a reason. */
+  function stall(id) { let t = 0; return () => { if (AC.state === "running") { t = 0; return false; } try { AC.resume(); } catch (e) {} t += 16; if (t > 3000) halt(id, "SOUND CUT OFF", "Something else took the phone's audio. Tap START."); return true; }; }
+
+  /* Open up at openAt, wait for him to start, then follow the note until he has held it long enough or let go.
+     -> {fr, full, dur}; fr is empty when he never sang a real note. */
+  function listenHold(id, note, openAt) {
     return new Promise(res => {
-      const need = FAST ? 1.2 : S.hold, t0 = AC.currentTime, fr = []; let on = null, last = 0, ticked = false;
-      if (SIM != null) simSing(t0 + 0.35, [{ m: note, d: need + 0.5 }], simCents());
+      const need = NEED(), g = gate(), stuck = stall(id); let seg = null, shown = false, since = openAt, tried = 0;
+      if (SIM != null) simPlan(openAt, [{ m: note, d: need + 0.5 }]);
       const iv = setInterval(() => {
-        const now = AC.currentTime, end = r => { clearInterval(iv); res(r); };
+        const end = r => { clearInterval(iv); hear(false); res(r); };
         if (!alive(id)) return end(null);
-        const p = frame(null, note);
-        if (p && Math.abs(p.midi - note) < 15) { if (on === null) on = now; last = now; fr.push({ t: now - on, c: 100 * (p.midi - note) }); }
-        if (on === null) { if (now - t0 > 5) end(EAR.judgeHold([], need, S.strict)); return; }
-        if (!ticked && now - on >= need) { ticked = true; earcon("tick"); }                      // quiet tick: long enough, let go
-        if (now - on >= need + 0.12 || now - last > 0.45) end(EAR.judgeHold(fr, need, S.strict));
+        if (stuck()) return;
+        const now = AC.currentTime, p = frame(note), ok = p && Math.abs(p.midi - note) < 15;
+        if (now < openAt) { if (now > openAt - 0.12) g.feed(det.rms || 0); return; }
+        if (!shown) { shown = true; show("sing", "SING", "Hold it till the click."); bar(0); log("open", { note }); }
+        if (ok) {
+          if (!seg && p.rms >= g.at(now - openAt)) seg = { t0: now, last: now, fr: [] };
+          if (seg) { seg.last = now; seg.fr.push({ t: now - seg.t0, c: 100 * (p.midi - note) }); }
+        }
+        hear(ok && seg);
+        if (seg) {
+          const dur = EAR.voicedSeconds(seg.fr);
+          bar(dur >= 0.2 ? (now - seg.t0) / need : 0);
+          if (now - seg.t0 >= need && dur >= 0.75 * need) { cue("click"); return end({ fr: seg.fr, full: true, dur }); }
+          if (now - seg.last > GAPMAX) {
+            if (dur >= MINNOTE) return end({ fr: seg.fr, full: false, dur });
+            log("ignored", { dur: Math.round(dur * 100) / 100 }); since = now; bar(0); seg = null;      // too short to be a note: keep waiting
+            if (dur >= 0.4) { tried = Math.max(tried, dur); show("sing", "SING", "That was too short to read. Sing it again and hold it till the click."); }   // long enough to have been a real try
+          }
+        }
+        if (!seg && now - since > (tried ? 2.5 : PATIENCE)) return end({ fr: [], full: false, dur: 0, tried });      // after a real but too-short try it answers sooner
+        if (now - openAt > PATIENCE + need + 8) return end(seg ? { fr: seg.fr, full: false, dur: EAR.voicedSeconds(seg.fr) } : { fr: [], full: false, dur: 0 });
       }, 16);
     });
   }
-  function listenRun(id, seq) {
+  /* The same for a run: it ends when he has been quiet for a moment. -> {fr, early}
+     early: he was already singing when it opened up (the moment before was about as loud as his own first notes), so the start of his run was lost. */
+  function listenRun(id, seq, openAt) {
     return new Promise(res => {
-      const total = seq.reduce((a, n) => a + n.d, 0), t0 = AC.currentTime, fr = [], lo = Math.min.apply(null, seq.map(n => n.m)) - 7, hi = Math.max.apply(null, seq.map(n => n.m)) + 7; let on = null, last = 0;
-      if (SIM != null) { const c = simCents(), wrong = SIM === "rand" && Math.random() < 0.3; simSing(t0 + 0.35, seq.map((n, i) => ({ m: n.m + (wrong && i === 2 ? 2 : 0), d: n.d })), c); }
+      const total = seq.reduce((a, n) => a + n.d, 0), lo = Math.min.apply(null, seq.map(n => n.m)) - 7, hi = Math.max.apply(null, seq.map(n => n.m)) + 7, least = Math.min(0.5, total * 0.4), g = gate(), stuck = stall(id);
+      let seg = null, shown = false, since = openAt;
+      if (SIM != null) { const wrong = SIM === "rand" && Math.random() < 0.3; simPlan(openAt, seq.map((n, i) => ({ m: n.m + (wrong && i === 2 ? 2 : 0), d: n.d }))); }
       const iv = setInterval(() => {
-        const now = AC.currentTime, end = () => { clearInterval(iv); res(EAR.judgeRun(fr, seq.map(n => n.m))); };
-        if (!alive(id)) { clearInterval(iv); return res(null); }
-        const p = frame({ min: lo, max: hi });
-        if (p) { if (on === null) on = now; last = now; fr.push({ t: now - on, m: p.midi }); }
-        if (on === null) { if (now - t0 > 5) end(); return; }
-        if (now - last > 0.6 || now - on > total * 1.7 + 2) end();
+        const end = r => { clearInterval(iv); hear(false); res(r); };
+        if (!alive(id)) return end(null);
+        if (stuck()) return;
+        const now = AC.currentTime, p = frame(null, { min: lo, max: hi });
+        if (now < openAt) { if (now > openAt - 0.12) g.feed(det.rms || 0); return; }
+        if (!shown) { shown = true; show("sing", "SING", "Same notes, same speed."); log("open", { run: seq.length }); }
+        if (p) {
+          if (!seg && p.rms >= g.at(now - openAt)) seg = { t0: now, last: now, fr: [] };
+          if (seg) { seg.last = now; seg.fr.push({ t: now - seg.t0, m: p.midi, r: p.rms }); }
+        }
+        hear(p && seg);
+        if (seg && (now - seg.last > 0.8 || now - seg.t0 > total * 1.7 + 2.5)) {
+          if (EAR.voicedSeconds(seg.fr) >= least) return end({ fr: seg.fr, early: seg.t0 - openAt < 0.25 && g.hi() >= 0.4 * EAR.median(seg.fr.slice(0, 20).map(f => f.r)) });
+          seg = null; since = now;
+        }
+        if (!seg && now - since > PATIENCE) return end({ fr: [] });
+        if (now - openAt > PATIENCE + total * 1.7 + 10) return end({ fr: seg ? seg.fr : [] });
       }, 16);
     });
   }
 
   /* ---------- the reps ---------- */
-  const WORDS = { hit: "Hit.", hairflat: "A hair flat.", flat: "Flat.", hairsharp: "A hair sharp.", sharp: "Sharp.", driftflat: "Drifted flat.", driftsharp: "Drifted sharp.", shaky: "Shaky.", wrong: "Wrong note.", octave: "Wrong octave.", short: "Hold it longer.", silent: "Didn't hear you." };
-  const CLS = { hit: "good", clean: "good", hairflat: "warn", hairsharp: "warn", shaky: "warn", short: "warn", silent: "warn" };
-  const NTH = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+  const WORD = { hit: "HIT", hairflat: "SLIGHTLY FLAT", flat: "FLAT", hairsharp: "SLIGHTLY SHARP", sharp: "SHARP", driftflat: "DRIFTED FLAT", driftsharp: "DRIFTED SHARP", shaky: "SHAKY", wrong: "WRONG NOTE", octave: "AN OCTAVE OFF" };
+  const CLS = { hit: "good", clean: "good", hairflat: "warn", hairsharp: "warn", shaky: "warn" };
+  function detail(j) {
+    const c = Math.round(Math.abs(j.cents)), where = c === 0 ? "Dead centre." : c + (c === 1 ? " cent " : " cents ") + (j.cents < 0 ? "under." : "over.");
+    if (j.v === "hit") return where + (j.scoop ? " You slid up to it." : "");
+    if (j.v === "driftflat" || j.v === "driftsharp") return "You had it, then it moved " + Math.round(Math.abs(j.drift)) + " cents " + (j.drift < 0 ? "down." : "up.");
+    if (j.v === "shaky") return "The middle is right, but it wobbles.";
+    if (j.v === "octave") return "Right note, wrong octave.";
+    if (j.v === "wrong") return "That's a different note.";
+    return where;
+  }
   function mark(note, hit) { const s = S.notes[note] || (S.notes[note] = { r: [] }); s.r.push(hit ? 1 : 0); if (s.r.length > 12) s.r.shift(); }
+  function halt(id, word, sub) { if (!alive(id)) return; running = false; stop(word, sub); }
+  async function micOK(id) {                                   // a phone can mute the mic for a moment (a notification, a route change): give it a second and a half before calling it gone
+    for (let i = 0; i < 30 && alive(id) && !heard(); i++) await sleep(0.05);
+    micChip(); if (!alive(id)) return false; if (heard()) return true;
+    halt(id, "MIC DROPPED", "The phone took the mic away. Tap START to turn it back on."); return false;
+  }
+  /* he put it down without tapping stop: three turns of silence in a row and it pauses itself */
+  async function unheard(id) {
+    show("warn", "DIDN'T HEAR YOU", "Sing right after the note. Take your time.");
+    if (++quiet >= 3) { await tell(id, "other", "paused", 0.2); halt(id, "PAUSED", "It didn't hear you three times in a row, so it stopped. Tap START when you're ready."); return false; }
+    if (!(await tell(id, "other", "silent", 0.1))) return false; await sleep(0.3); return alive(id);
+  }
 
   async function holdRep(id, note) {
-    let tries = 0, heard = true;
+    let tries = 0, replay = true;
     while (alive(id)) {
-      if (heard) { show("call", "Listen."); const e = ah(AC.currentTime + 0.06, [{ m: note, d: REFLEN }]); await until(e); if (!alive(id)) return; }
-      await sleep(GAP); if (!alive(id)) return;
-      show("sing", "Sing it.", "Hold it till the tick."); const r = await listenHold(id, note); if (!r || !alive(id)) return;
-      if (await wentQuiet(id, r.v)) return;
-      const counts = r.v !== "silent" && r.v !== "short";
-      if (counts) { ses.holds++; S.tot.holds++; if (r.v === "hit") { ses.hits++; S.tot.hits++; } mark(note, r.v === "hit"); save(); }
-      log("hold", { note, v: r.v, cents: r.cents == null ? null : Math.round(r.cents), drift: r.drift == null ? null : Math.round(r.drift), land: r.land == null ? null : Math.round(r.land), dur: r.dur });
-      const words = WORDS[r.v] + (r.v === "hit" && r.scoop ? " You slid up to it." : "");
-      show(CLS[r.v] || "bad", words, counts && r.cents != null && r.v !== "hit" ? Math.round(Math.abs(r.cents)) + " cents " + (r.cents < 0 ? "under" : "over") + "." : ""); tally(); settings();
-      await tell(r.v, words); if (!alive(id)) return;
-      if (r.v === "hit" || ++tries >= 3) return;
-      heard = true;
-      if (S.compare && counts && r.cents != null && Math.abs(r.cents) <= 400) {                  // his note, then the right one, in the same voice: the gap is all he hears
-        show("call", "You, then the note.");
-        const a = ah(AC.currentTime + 0.1, [{ m: note + r.cents / 100, d: 0.8 }], 0.85); await until(a + 0.12); if (!alive(id)) return;
-        const b = ah(AC.currentTime + 0.02, [{ m: note, d: 1.1 }]); await until(b); if (!alive(id)) return;
-        heard = false;                                         // he just heard the note: straight to singing
+      if (!(await micOK(id))) return;
+      if (replay) {
+        sniff(); big(VG.noteName(note)); show("call", "LISTEN", ""); bar(-1);
+        if (S.sayName && !(await wait(say("n" + note, 0.3), id))) return;
+        if (!(await wait(ref([{ m: note, d: REFLEN }]), id))) return;
+      }
+      const r = await listenHold(id, note, busy + GUARD + lat()); if (!r || !alive(id)) return;
+      bar(-1);
+      const need = NEED(), j = EAR.judgeHold(r.fr, need, S.strict, MINNOTE);
+      log("hold", { note, v: j.v, full: r.full, cents: j.cents == null ? null : Math.round(j.cents), drift: j.drift == null ? null : Math.round(j.drift), land: j.land == null ? null : Math.round(j.land), dur: j.dur == null ? 0 : Math.round(j.dur * 100) / 100 });
+      if (j.v === "silent" && r.tried) {                         // he sang, but under a second: nothing to judge, so the only thing to say is hold it
+        quiet = 0; show("warn", "TOO SHORT", "That was under a second. Hold it till the click.");
+        if (!(await tell(id, "other", "short", 0.1)) || ++tries >= 3) return;
+        await sleep(0.3); replay = true; continue;
+      }
+      if (j.v === "silent") { if (!(await unheard(id))) return; replay = true; continue; }
+      quiet = 0;
+      const held = "Held " + j.dur.toFixed(1) + " of " + need + " seconds.";
+      if (j.v === "short") {                                    // on the note, but he let go early
+        show("warn", "HOLD IT", "You were on it. Keep it going till the click. " + held);
+        if (!(await tell(id, "other", "short", 0.25)) || ++tries >= 3) return;
+        await sleep(0.3); replay = true; continue;
+      }
+      ses.holds++; S.tot.holds++; if (j.v === "hit") { ses.hits++; S.tot.hits++; } mark(note, j.v === "hit"); save();
+      show(CLS[j.v] || "bad", WORD[j.v], detail(j) + (j.partial ? " " + held : "")); tally(); settings();
+      if (!(await tell(id, j.v, j.v, 0.25))) return;
+      if (j.v === "hit" || ++tries >= 3) return;
+      await sleep(0.35); if (!alive(id)) return;
+      replay = true;
+      if (S.compare && /flat|sharp/.test(j.v) && !/drift/.test(j.v)) {      // flat or sharp: his note, then the right one, on the same piano, so the gap is all he hears
+        show("call", "YOU", "This is what you sang.");
+        if (!(await wait(say("you", 0.1), id))) return;
+        if (!(await wait(ref([{ m: note + j.cents / 100, d: 0.9 }], 0.9, 0.15), id))) return;
+        show("call", "THE NOTE", "This is the note. Then sing it again.");
+        if (!(await wait(say("thenote", 0.3), id))) return;
+        if (!(await wait(ref([{ m: note, d: 1.3 }], 1, 0.15), id))) return;
+        replay = false;                                         // he just heard it: straight to singing
       }
     }
   }
   async function runRep(id, key) {
-    const R = EAR.makeRun(S.run.level, S.lo, S.hi, key, Math.random), seq = R.notes.map((m, i) => ({ m, d: (i === R.notes.length - 1 ? 2 : 1) * R.step })); let tries = 0;
+    const R = EAR.makeRun(S.run.level, S.lo, S.hi, key, Math.random), seq = R.notes.map((m, i) => ({ m, d: (i === R.notes.length - 1 ? 2 : 1) * R.step })); let tries = 0, early = 0;
     while (alive(id)) {
-      show("call", "Listen.", "A run."); const e = ah(AC.currentTime + 0.06, seq); await until(e); if (!alive(id)) return;
-      await sleep(GAP); if (!alive(id)) return;
-      show("sing", "Sing it.", "Same speed."); const r = await listenRun(id, seq); if (!r || !alive(id)) return;
-      if (await wentQuiet(id, r.v)) return;
-      const counts = r.v !== "silent";
-      if (counts) { ses.runs++; S.tot.runs++; if (r.v === "clean") { ses.clean++; S.tot.clean++; S.run.clean++; S.run.miss = 0; } else { S.run.miss++; S.run.clean = 0; } }
-      log("run", { notes: R.notes, level: S.run.level, v: r.v, miss: r.miss, way: r.way, hit: r.hit, sung: r.sung });
-      const words = r.v === "clean" ? "Clean." : r.v === "octave" ? "Wrong octave." : r.v === "silent" ? "Didn't hear you." : "Note " + NTH[Math.min(9, r.miss)] + (r.way ? ", " + r.way : "") + ".";
-      show(CLS[r.v] || "bad", words, r.v === "miss" ? "You landed " + r.hit + " of " + R.notes.length + "." : ""); tally();
-      await tell(r.v === "miss" && r.way ? r.way : r.v, words); if (!alive(id)) return;
-      if (counts && S.run.clean >= 3 && S.run.level < EAR.RUNS.length - 1) { S.run.level++; S.run.clean = 0; save(); settings(); await tell("clean", "Faster."); return; }
-      if (counts && S.run.miss >= 3 && S.run.level > 0) { S.run.level--; S.run.miss = 0; save(); settings(); await tell("other", "Slower."); return; }
+      if (!(await micOK(id))) return;
+      sniff(); big(R.notes.map(VG.noteName).join("  "), true); show("call", "LISTEN", R.notes.length + " notes."); bar(-1);
+      if (S.sayName && !(await wait(say("n" + R.notes[0], 0.3), id))) return;
+      if (!(await wait(ref(seq), id))) return;
+      const r = await listenRun(id, seq, busy + GUARD + lat()); if (!r || !alive(id)) return;
+      const j = EAR.judgeRun(r.fr, R.notes);
+      log("run", { notes: R.notes, level: S.run.level, v: j.v, miss: j.miss, way: j.way, hit: j.hit, sung: j.sung });
+      if (j.v === "silent") { if (!(await unheard(id))) return; continue; }
+      quiet = 0;
+      if (r.early && j.v !== "clean" && early < 2) {             // he started before it could listen, so the first notes never reached it: not his miss
+        early++; show("warn", "TOO EARLY", "Wait till the piano stops, then sing."); log("early"); if (!(await tell(id, "other", "early", 0.25))) return; await sleep(0.3); continue;
+      }
+      ses.runs++; S.tot.runs++; if (j.v === "clean") { ses.clean++; S.tot.clean++; S.run.clean++; S.run.miss = 0; } else { S.run.miss++; S.run.clean = 0; }
+      const k = Math.min(9, j.miss + 1);
+      if (j.v === "clean") show("good", "CLEAN", "Every note, in order.");
+      else if (j.v === "octave") show("bad", "AN OCTAVE OFF", "Right notes, wrong octave.");
+      else show("bad", "NOTE " + k + (j.way ? " " + j.way.toUpperCase() : ""), "You landed " + j.hit + " of " + R.notes.length + ". Note " + k + " is " + VG.noteName(R.notes[j.miss]) + ".");
+      tally();
+      if (!(await tell(id, j.v === "miss" ? (j.way || "other") : j.v, j.v === "miss" ? "miss" + k + (j.way ? j.way[0] : "") : j.v, 0.25))) return;
+      if (S.run.clean >= 3 && S.run.level < EAR.RUNS.length - 1) { S.run.level++; S.run.clean = 0; save(); settings(); show("good", "FASTER", "Three clean in a row. Speed " + (S.run.level + 1) + "."); await tell(id, "clean", "faster", 0.3); return; }
+      if (S.run.miss >= 3 && S.run.level > 0) { S.run.level--; S.run.miss = 0; save(); settings(); show("warn", "SLOWER", "Back to speed " + (S.run.level + 1) + "."); await tell(id, "other", "slower", 0.3); return; }
       save();
-      if (r.v === "clean" || ++tries >= 2) return;
+      if (j.v === "clean" || ++tries >= 2) return;
+      await sleep(0.4);
     }
   }
   async function clock(id) {                                   // no cap: just the time out loud, and one nudge about the voice
-    const min = Math.floor((Date.now() - ses.t0) / 60000);
-    if (min >= 10 && Math.floor(min / 10) > ses.marks) { ses.marks = Math.floor(min / 10); if (alive(id)) await tell("tick", min >= 40 && ses.marks === 4 ? "Forty minutes. Good spot to rest your voice." : ses.marks * 10 + " minutes."); }
+    const k = Math.floor((Date.now() - ses.t0) / 600000);
+    if (k >= 1 && k > ses.marks) { ses.marks = k; if (alive(id) && S.voice && CLIPS && CLIPS["m" + k * 10]) await tell(id, "tick", "m" + k * 10, 0.3); }
   }
   async function session() {
-    const id = ++RUN; quiet = 0; ses = { holds: 0, hits: 0, runs: 0, clean: 0, t0: Date.now(), marks: 0 }; wake(true); tally(); log("start");
-    const btn = $("#go"); btn.textContent = "STOP"; btn.classList.add("stop"); let last = null;
+    const id = ++RUN; quiet = 0; ses = { holds: 0, hits: 0, runs: 0, clean: 0, t0: Date.now(), marks: 0 }; tally(); log("start");
+    const btn = $("#go"); btn.textContent = "STOP"; btn.classList.add("stop");
     const tk = setInterval(() => { if (alive(id)) tally(); else clearInterval(tk); }, 1000);
+    const long = S.seen < 3, first = { holds: true, runs: true }; S.seen++; save(); let last = null, nh = 0, nr = 0;
     while (alive(id)) {
-      $("#mode").textContent = "Holds"; await tell("tick", "Holds."); if (!alive(id)) break;
-      for (let i = 0; i < NHOLDS && alive(id); i++) { const n = Q.note != null ? +Q.note : EAR.pickNote(S.lo, S.hi, S.notes, last, Math.random); last = n; $("#mode").textContent = "Holds · " + (i + 1) + " of " + NHOLDS; await holdRep(id, n); await sleep(0.35); }
-      if (!alive(id)) break; await clock(id); if (!alive(id)) break;
-      $("#mode").textContent = "Runs"; await tell("tick", "Runs."); if (!alive(id)) break;
-      const span = Math.max.apply(null, [].concat.apply([], EAR.RUNS[S.run.level].shapes)), key = S.lo + Math.floor(Math.random() * Math.max(1, S.hi - span - S.lo + 1));   // a new key every round
-      for (let i = 0; i < NRUNS && alive(id); i++) { $("#mode").textContent = "Runs · " + (i + 1) + " of " + NRUNS + " · speed " + (S.run.level + 1); await runRep(id, key); await sleep(0.35); }
-      if (!alive(id)) break; await clock(id);
+      if (S.mode !== "runs") {
+        $("#mode").textContent = "Holds";
+        if (first.holds || S.mode === "both") { big(""); bar(-1); show("call", "HOLDS", "It plays a note. You sing it back and hold it till the click."); if (!(await tell(id, "tick", first.holds && long ? "holds_intro" : "holds", 0.3))) break; await sleep(0.3); }
+        first.holds = false;
+        for (let i = 0; i < NHOLDS && alive(id) && S.mode !== "runs"; i++) {
+          const n = Q.note != null ? +Q.note : EAR.pickNote(S.lo, S.hi, S.notes, last, Math.random); last = n; nh++;
+          $("#mode").textContent = S.mode === "both" ? "Hold " + (i + 1) + " of " + NHOLDS : "Hold " + nh;
+          await holdRep(id, n); await sleep(0.45);
+        }
+        if (!alive(id)) break; await clock(id); if (!alive(id)) break;
+      }
+      if (S.mode !== "holds") {
+        $("#mode").textContent = "Runs";
+        if (first.runs || S.mode === "both") { big(""); bar(-1); show("call", "RUNS", "It plays a run. You sing it back."); if (!(await tell(id, "tick", first.runs && long ? "runs_intro" : "runs", 0.3))) break; await sleep(0.3); }
+        first.runs = false;
+        const span = Math.max.apply(null, [].concat.apply([], EAR.RUNS[S.run.level].shapes)), key = S.lo + Math.floor(Math.random() * Math.max(1, S.hi - span - S.lo + 1));   // a new key every round
+        for (let i = 0; i < NRUNS && alive(id) && S.mode !== "holds"; i++) {
+          nr++; $("#mode").textContent = (S.mode === "both" ? "Run " + (i + 1) + " of " + NRUNS : "Run " + nr) + " · speed " + (S.run.level + 1);
+          await runRep(id, key); await sleep(0.45);
+        }
+        if (!alive(id)) break; await clock(id);
+      }
     }
   }
-  function stop(msg) {
-    if (!RUN && !ses.t0) return; RUN++; wake(false); try { speechSynthesis.cancel(); } catch (e) {} log("stop");
-    const btn = $("#go"); btn.textContent = "START"; btn.classList.remove("stop"); $("#mode").textContent = "Stopped";
-    show("", msg || "Done.", ses.holds + ses.runs ? "Holds: " + ses.hits + " of " + ses.holds + " hit. Runs: " + ses.clean + " of " + ses.runs + " clean. Start again whenever." : "Start again whenever."); settings(); ses.t0 = 0;
+  function stop(word, sub) {
+    RUN++; hush(); wake(false); hear(false); bar(-1); log("stop");
+    const btn = $("#go"); btn.textContent = "START"; btn.classList.remove("stop"); $("#mode").textContent = "Stopped"; big("");
+    const sum = ses.holds + ses.runs ? "Holds: " + ses.hits + " of " + ses.holds + " hit. Runs: " + ses.clean + " of " + ses.runs + " clean." : "";
+    show(word ? "warn" : "", word || "STOPPED", sub ? sub + (sum ? " " + sum : "") : (sum ? sum + " " : "") + "Tap START to go again."); settings(); ses.t0 = 0; micChip();
   }
-  const micError = e => (e && (e.name === "NotAllowedError" || e.name === "SecurityError")) ? "Mic is blocked. In Safari tap aA in the address bar, Website Settings, Microphone, Allow. Then reload." : (e && e.message) || "Couldn't open the mic.";
+  const micError = e => (e && (e.name === "NotAllowedError" || e.name === "SecurityError")) ? "The mic is blocked for this page. In Safari open the page menu in the address bar, then Website Settings, Microphone, Allow. Then reload." : (e && e.message) || "Couldn't open the mic.";
 
   /* ---------- wiring ---------- */
   $("#go").onclick = async () => {
     if (running) { running = false; stop(); return; }
-    if (canSpeak && S.voice && SIM == null) { try { const u = new SpeechSynthesisUtterance(" "); u.volume = 0; speechSynthesis.speak(u); } catch (e) {} }      // a phone only lets a page talk after it has spoken once inside a tap
-    try { await audio(); } catch (e) { show("bad", "No mic.", micError(e)); return; }
-    running = true; if (canSpeak) { try { speechSynthesis.getVoices(); } catch (e) {} }
-    session().catch(e => { log("error", { m: String(e && e.message || e) }); running = false; stop("Stopped."); });
+    if (starting) return; starting = true; wake(true);
+    try { big(""); show("call", "ONE SEC", "Turning the mic on. Say yes if the phone asks."); await audio(); }
+    catch (e) { starting = false; wake(false); show("bad", "NO MIC", micError(e)); micChip(); return; }
+    micChip();
+    try { show("call", "ONE SEC", "Loading the piano and the voice."); await loadSounds(); }
+    catch (e) { starting = false; wake(false); rawP = rawS = null; show("bad", "NO SOUND", "The sounds didn't load. Check your connection and tap START again."); log("error", { m: String(e && e.message || e) }); return; }
+    starting = false; running = true;
+    session().catch(e => { log("error", { m: String(e && e.message || e) }); if (running) { running = false; stop("STOPPED", "Something broke. Tap START to go again."); } });
   };
-  document.addEventListener("visibilitychange", () => { if (document.hidden && running) { running = false; stop("Stopped."); } });
-  const clamp = () => { S.lo = Math.max(40, Math.min(S.lo, 72)); S.hi = Math.max(S.lo + 7, Math.min(S.hi, 79)); save(); settings(); };
+  /* leaving the page stops it and gives the mic back; the next START asks for it again */
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) { micChip(); return; } if (running) { running = false; stop(); } dropMic(); micChip(); });
+  const clamp = () => { fit(); save(); settings(); };
   $("#loDn").onclick = () => { S.lo--; clamp(); }; $("#loUp").onclick = () => { S.lo = Math.min(S.lo + 1, S.hi - 7); clamp(); };
   $("#hiDn").onclick = () => { S.hi = Math.max(S.hi - 1, S.lo + 7); clamp(); }; $("#hiUp").onclick = () => { S.hi++; clamp(); };
   $("#lvDn").onclick = () => { S.run.level = Math.max(0, S.run.level - 1); S.run.clean = S.run.miss = 0; save(); settings(); };
   $("#lvUp").onclick = () => { S.run.level = Math.min(EAR.RUNS.length - 1, S.run.level + 1); S.run.clean = S.run.miss = 0; save(); settings(); };
-  [["#segHold", v => { S.hold = v; }], ["#segStrict", v => { S.strict = v; }], ["#segVoice", v => { S.voice = !!v; mute = 0; }], ["#segCmp", v => { S.compare = !!v; }]].forEach(x => {
-    document.querySelectorAll(x[0] + " button").forEach(b => { b.onclick = () => { x[1](+b.dataset.v); save(); settings(); }; });
+  [["#segHold", v => { S.hold = +v; }], ["#segStrict", v => { S.strict = +v; }], ["#segVoice", v => { S.voice = v === "1"; }], ["#segName", v => { S.sayName = v === "1"; }], ["#segCmp", v => { S.compare = v === "1"; }], ["#segRef", v => { S.ref = v; }], ["#segMode", v => { S.mode = v; }]].forEach(x => {
+    document.querySelectorAll(x[0] + " button").forEach(b => { b.onclick = () => { x[1](b.dataset.v); fit(); save(); settings(); }; });
   });
-  $("#reset").onclick = () => { const b = $("#reset"); if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "Tap again to clear it"; setTimeout(() => { b.dataset.sure = ""; b.textContent = "Clear my ear-trainer history"; }, 3000); return; } const keepS = { lo: S.lo, hi: S.hi, hold: S.hold, strict: S.strict, voice: S.voice, compare: S.compare }; S = Object.assign(fresh(), keepS); save(); settings(); b.dataset.sure = ""; b.textContent = "Cleared"; };
-  settings(); tally();
-  /* test hook (?loop=1&sim=0): play the app's own "ah" into the listener and report what pitch and level it reads */
-  window.__ear.probe = async (midi, secs) => { await audio(); const e = ah(AC.currentTime + 0.05, [{ m: midi, d: secs || 1 }]), v = [], lv = []; while (AC.currentTime < e - 0.2) { await sleep(0.016); const p = frame(null, midi); if (p) { v.push(p.midi); lv.push(p.rms); } } return { midi: EAR.median(v), n: v.length, rms: EAR.median(lv) }; };
+  $("#reset").onclick = () => { const b = $("#reset"); if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "Tap again to clear it"; setTimeout(() => { b.dataset.sure = ""; b.textContent = "Clear my ear-trainer history"; }, 3000); return; } const keepS = { lo: S.lo, hi: S.hi, hold: S.hold, strict: S.strict, voice: S.voice, compare: S.compare, mode: S.mode, sayName: S.sayName, ref: S.ref, seen: S.seen }; S = Object.assign(fresh(), keepS); save(); settings(); b.dataset.sure = ""; b.textContent = "Cleared"; };
+  settings(); tally(); micChip(); prefetch();
+  /* test hooks (?sim=0&loop=1): play one of the page's own notes into the listener and report the pitch and level it reads; list what is loaded */
+  window.__ear.probe = async (midi, secs, kind) => {
+    await audio(); await loadSounds(); const was = S.ref; S.ref = kind || "piano"; const e = ref([{ m: midi, d: secs || 1.2 }]), a = e - (secs || 1.2) - 0.18, v = [], lv = []; S.ref = was;
+    while (AC.currentTime < e - 0.25) { await sleep(0.016); if (AC.currentTime < a + 0.2) continue; const p = frame(midi); if (p) { v.push(p.midi); lv.push(p.rms); } }
+    return { midi: EAR.median(v), n: v.length, rms: EAR.median(lv) };
+  };
+  window.__ear.sounds = () => ({ piano: Object.keys(P).length, clips: CLIPS ? Object.keys(CLIPS).length : 0, sayGain: SAYGAIN });
+  window.__ear.tap = () => { ctx(); return { AC, out, live }; };
+  window.__ear.sayAll = async names => { await audio(); await loadSounds(); const r = []; for (const n of names) { const e = say(n, 0.1); r.push(e); } return r; };
   if (Q.auto === "1") $("#go").click();
 })();

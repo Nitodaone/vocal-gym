@@ -10,14 +10,17 @@
   /* time he was actually making a pitch, from frames [{t}] taken about every 16 ms: gaps over 80 ms do not count */
   function voicedSeconds(fr) { var s = 0, i; for (i = 1; i < fr.length; i++) { var d = fr[i].t - fr[i - 1].t; if (d <= 0.08) s += d; } return s; }
 
-  /* fr: [{t: seconds since he started, c: cents from the target (not folded)}], need: seconds he is asked to hold, strict: the hit window in cents.
-     -> {v, cents, drift, land, in25, dur, oct}
-     v: hit | hairflat | flat | hairsharp | sharp | driftflat | driftsharp | shaky | wrong | octave | short | silent */
-  function judgeHold(fr, need, strict) {
-    strict = strict || 15;
+  /* fr: [{t: seconds since he started, c: cents from the target (not folded)}], need: seconds he is asked to hold, strict: the hit window in cents,
+     min: the shortest sound that counts as a note at all (default one second; anything shorter is treated as not heard, never scolded).
+     -> {v, cents, drift, land, in25, dur, oct, partial}
+     v: hit | hairflat | flat | hairsharp | sharp | driftflat | driftsharp | shaky | wrong | octave | short | silent
+     A note he cut off before three quarters of the hold is still judged on its pitch. Only when that pitch was a hit does the verdict
+     become "short": he was on it and let go, so the one thing left to say is hold it. */
+  function judgeHold(fr, need, strict, min) {
+    strict = strict || 15; if (min == null) min = 1.0;
     if (!fr || !fr.length) return { v: "silent" };
     var dur = voicedSeconds(fr);
-    if (dur < Math.min(1.5, need * 0.5)) return { v: "short", dur: dur };
+    if (dur < min) return { v: "silent", dur: dur };
     var all = fr.map(function (x) { return x.c; }), oct = Math.round(median(all) / 1200);
     var f = fr.map(function (x) { return { t: x.t, c: x.c - 1200 * oct }; });
     var body = f.filter(function (x) { return x.t >= 0.35; }).map(function (x) { return x.c; });
@@ -25,12 +28,13 @@
     var m = median(body), n3 = Math.max(1, Math.floor(body.length / 3)), first = median(body.slice(0, n3)), last = median(body.slice(body.length - n3)), drift = last - first;
     var landing = f.filter(function (x) { return x.t < 0.25; }).map(function (x) { return x.c; }), land = landing.length ? median(landing) : m;
     var in25 = body.filter(function (c) { return Math.abs(c) <= 25; }).length / body.length;
-    var out = { cents: m, drift: drift, land: land, in25: in25, dur: dur, oct: oct, scoop: land <= -35 && m - land >= 30 };
+    var out = { cents: m, drift: drift, land: land, in25: in25, dur: dur, oct: oct, scoop: land <= -35 && m - land >= 30, partial: dur < 0.75 * need };
     if (oct !== 0) { out.v = "octave"; return out; }
     if (Math.abs(m) > 70) { out.v = "wrong"; return out; }
     if (Math.abs(first) <= strict && Math.abs(last) > strict && Math.abs(drift) >= 18) out.v = drift < 0 ? "driftflat" : "driftsharp";      // he had it, then left it
     else if (Math.abs(m) <= strict) out.v = in25 >= 0.6 ? "hit" : "shaky";
     else out.v = m < 0 ? (m >= -30 ? "hairflat" : "flat") : (m <= 30 ? "hairsharp" : "sharp");
+    if (out.partial && out.v === "hit") out.v = "short";
     return out;
   }
 

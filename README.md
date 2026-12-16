@@ -4,7 +4,7 @@ A phone-first singing practice app. The original singer sings a phrase, the band
 
 - Runs entirely in the browser. Practice audio is loaded from the phone and kept in the browser's own storage.
 - Recordings, scores and words stay on the device unless the singer shares them.
-- This repository holds only the app's code and the day's plan. No audio, no lyrics, no melody data: the notes are read on the device from the singer's own files.
+- This repository holds only the app's code, its own sounds (a sampled piano and a synthesized speaking voice) and the day's plan. No audio from records, no lyrics, no melody data: the notes are read on the device from the singer's own files.
 
 ## Files
 
@@ -12,9 +12,13 @@ A phone-first singing practice app. The original singer sings a phrase, the band
 - `engine.js`: pitch detection, ghost notes, slow mode and grading; also runs under Node for testing
 - `takemap.js`: scores a full take on the device and picks the weakest phrases (loaded only when asked for)
 - `homework.json`: the day's plan (which phrases, in what order)
-- `ear.html`, `ear.js`, `ear-core.js`: the ear trainer. It sings a note, the singer sings it back and holds it, and it says the verdict out loud
-  (hit, flat, sharp); then short runs, judged on right note or wrong note. No timer, nothing to watch. All notes are made on the device;
-  `ear-core.js` (the judging) also runs under Node for testing
+- `ear.html`, `ear.js`, `ear-core.js`: the ear trainer. It says a note's name, plays it on the piano, the singer sings it back and holds
+  it until a click, and it says the verdict (hit, flat, sharp); then short runs, judged on right note or wrong note. No timer.
+  One sound at a time: piano, spoken words and cues all go through one audio clock and queue behind each other, and it only listens
+  while it is silent itself. All notes are made on the device; `ear-core.js` (the judging) also runs under Node for testing
+- `say/`: the ear trainer's spoken words (note names, verdicts) as one mp3 plus a map of where each phrase sits. Recorded clips rather
+  than the phone's speech engine, which runs on its own clock and cannot be queued with the notes (the first build overlapped and
+  dropped sounds on an iPhone)
 
 ## Credits
 
@@ -23,6 +27,8 @@ A phone-first singing practice app. The original singer sings a phrase, the band
   [Creative Commons Attribution 3.0](https://creativecommons.org/licenses/by/3.0/us/). Trimmed to C3 through C5;
   the app corrects each sample's pitch at playback.
 
+- Spoken words in `say/`: synthesized once with the open [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) text-to-speech model
+  (Apache License 2.0), run through [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx). No recording of a person.
 - Pitch through a full band (take scoring): [SwiftF0](https://github.com/lars76/swift-f0) by Lars Nieradzik, MIT License.
   The model file is in `swiftf0/`.
 - Model runtime in the browser: [ONNX Runtime Web](https://github.com/microsoft/onnxruntime) 1.20.1, MIT License, in `ort/`.

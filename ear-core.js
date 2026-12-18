@@ -16,6 +16,8 @@
      v: hit | hairflat | flat | hairsharp | sharp | driftflat | driftsharp | shaky | wrong | octave | short | silent
      A note he cut off before three quarters of the hold is still judged on its pitch. Only when that pitch was a hit does the verdict
      become "short": he was on it and let go, so the one thing left to say is hold it. */
+  /* the answer to "flat, on it, or sharp?" for a judged hold: by where the body of the note sat, against the hit window */
+  function callTruth(cents, strict) { strict = strict || 15; return cents < -strict ? "flat" : cents > strict ? "sharp" : "on"; }
   function judgeHold(fr, need, strict, min) {
     strict = strict || 15; if (min == null) min = 1.0;
     if (!fr || !fr.length) return { v: "silent" };
@@ -26,12 +28,13 @@
     var body = f.filter(function (x) { return x.t >= 0.35; }).map(function (x) { return x.c; });
     if (body.length < 8) body = f.map(function (x) { return x.c; });
     var m = median(body), n3 = Math.max(1, Math.floor(body.length / 3)), first = median(body.slice(0, n3)), last = median(body.slice(body.length - n3)), drift = last - first;
+    var mid = median(body.slice(n3, Math.max(n3 + 1, body.length - n3))), oneWay = mid >= Math.min(first, last) - 6 && mid <= Math.max(first, last) + 6;   // a drift goes one way; a wobble that happens to end off centre is shaky, not a drift
     var landing = f.filter(function (x) { return x.t < 0.25; }).map(function (x) { return x.c; }), land = landing.length ? median(landing) : m;
     var in25 = body.filter(function (c) { return Math.abs(c) <= 25; }).length / body.length;
     var out = { cents: m, drift: drift, land: land, in25: in25, dur: dur, oct: oct, scoop: land <= -35 && m - land >= 30, partial: dur < 0.75 * need };
     if (oct !== 0) { out.v = "octave"; return out; }
     if (Math.abs(m) > 70) { out.v = "wrong"; return out; }
-    if (Math.abs(first) <= strict && Math.abs(last) > strict && Math.abs(drift) >= 18) out.v = drift < 0 ? "driftflat" : "driftsharp";      // he had it, then left it
+    if (oneWay && Math.abs(first) <= strict && Math.abs(last) > strict && Math.abs(drift) >= 18) out.v = drift < 0 ? "driftflat" : "driftsharp";      // he had it, then left it
     else if (Math.abs(m) <= strict) out.v = in25 >= 0.6 ? "hit" : "shaky";
     else out.v = m < 0 ? (m >= -30 ? "hairflat" : "flat") : (m <= 30 ? "hairsharp" : "sharp");
     if (out.partial && out.v === "hit") out.v = "short";
@@ -120,6 +123,6 @@
     return { step: L.step, notes: shape.map(function (s) { return base + s; }), base: base };
   }
 
-  var api = { median: median, voicedSeconds: voicedSeconds, judgeHold: judgeHold, plateaus: plateaus, lineUp: lineUp, judgeRun: judgeRun, pickNote: pickNote, makeRun: makeRun, RUNS: RUNS };
+  var api = { median: median, voicedSeconds: voicedSeconds, judgeHold: judgeHold, callTruth: callTruth, plateaus: plateaus, lineUp: lineUp, judgeRun: judgeRun, pickNote: pickNote, makeRun: makeRun, RUNS: RUNS };
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.EAR = api;
 })(typeof window !== "undefined" ? window : this);

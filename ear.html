@@ -33,9 +33,13 @@
   #bar { height: 14px; border-radius: 7px; background: var(--panel); overflow: hidden; visibility: hidden; margin-top: 4px; }
   #bar.on { visibility: visible; }
   #bar i { display: block; height: 100%; width: 0; background: var(--acc); border-radius: 7px; }
-  .tally { display: flex; gap: 26px; margin-top: 18px; border-top: 1px solid var(--line); padding-top: 14px; }
+  .tally { display: flex; gap: 20px; margin-top: 18px; border-top: 1px solid var(--line); padding-top: 14px; }
   .tally div { font-size: 13px; color: var(--mute); letter-spacing: .04em; }
-  .tally b { display: block; font-size: 26px; color: var(--ink); font-weight: 800; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
+  .tally b { display: block; font-size: 24px; color: var(--ink); font-weight: 800; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
+  #calls { display: flex; gap: 10px; margin-top: 12px; }
+  #calls[hidden] { display: none; }
+  #calls button { flex: 1; padding: 20px 4px; border-radius: 14px; border: 2px solid var(--line); background: var(--panel); color: var(--ink); font: inherit; font-weight: 800; font-size: 18px; letter-spacing: .05em; }
+  #calls button.yes { border-color: var(--good); color: var(--good); } #calls button.no { border-color: var(--bad); color: var(--bad); }
   .spacer { flex: 1; min-height: 18px; }
   .btn { display: block; width: 100%; border: 0; border-radius: 16px; padding: 26px 16px; font: inherit; font-weight: 800; font-size: 24px; letter-spacing: .06em; background: var(--acc); color: #111; text-align: center; }
   .btn.stop { background: var(--bad); color: #fff; }
@@ -49,6 +53,13 @@
   .step button { width: 42px; height: 40px; border-radius: 10px; border: 1.5px solid var(--line); background: none; color: var(--ink); font: inherit; font-weight: 800; font-size: 18px; }
   .step b { min-width: 42px; text-align: center; font-variant-numeric: tabular-nums; }
   .note { color: var(--mute); font-size: 13px; margin: 12px 0 0; line-height: 1.45; }
+  .srow { padding: 11px 0; border-top: 1px solid var(--line); }
+  .srow .top { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; }
+  .srow .top b { font-weight: 800; font-variant-numeric: tabular-nums; }
+  .srow .det { color: var(--mute); font-size: 12.5px; margin-top: 3px; }
+  .srow .meter { height: 4px; background: var(--line); border-radius: 2px; margin-top: 8px; }
+  .srow .meter i { display: block; height: 100%; background: var(--good); border-radius: 2px; }
+  #hist { margin-top: 10px; }
   .link { background: none; border: 0; color: var(--mute); font: inherit; font-size: 13px; padding: 14px 0 0; text-decoration: underline; text-underline-offset: 3px; }
 </style>
 </head>
@@ -59,16 +70,25 @@
   <div class="head"><span class="mode" id="mode">Ready</span><span class="mic" id="mic"><i></i><b>MIC OFF</b></span></div>
   <div id="note"></div>
   <div id="word">READY</div>
-  <div id="sub">Tap START. It says a note and plays it on piano. You sing it back and hold it till the click. Then it tells you if you hit it.</div>
+  <div id="sub">Tap START. It says a note and plays it on piano. You sing it back and hold it till the click. You call it, flat, on it or sharp, then it tells you. Three hits in a row and it moves to the next note.</div>
   <div id="bar"><i></i></div>
-  <div class="tally"><div><b id="tHolds">0/0</b>holds hit</div><div><b id="tRuns">0/0</b>runs clean</div><div><b id="tTime">0:00</b>this session</div></div>
+  <div id="calls" hidden><button type="button" data-v="flat">FLAT</button><button type="button" data-v="on">ON IT</button><button type="button" data-v="sharp">SHARP</button></div>
+  <div class="tally"><div><b id="tHolds">0/0</b>holds hit</div><div><b id="tCalls">0/0</b>calls right</div><div><b id="tRuns">0/0</b>runs clean</div><div><b id="tTime">0:00</b>session</div></div>
   <div class="spacer"></div>
   <button class="btn" id="go" type="button">START</button>
+  <p class="note" id="saved"></p>
+  <details id="hist">
+    <summary id="histSum">Sessions</summary>
+    <div id="sessions"></div>
+  </details>
   <details id="set">
     <summary>Settings and weak notes</summary>
     <div class="kv"><span>Lowest note</span><span class="step"><button type="button" id="loDn" aria-label="Lowest note down">−</button><b id="loV"></b><button type="button" id="loUp" aria-label="Lowest note up">+</button></span></div>
     <div class="kv"><span>Highest note</span><span class="step"><button type="button" id="hiDn" aria-label="Highest note down">−</button><b id="hiV"></b><button type="button" id="hiUp" aria-label="Highest note up">+</button></span></div>
-    <div class="kv"><span>Hold each note</span><span class="seg" id="segHold"><button type="button" data-v="3">3 s</button><button type="button" data-v="4">4 s</button><button type="button" data-v="5">5 s</button></span></div>
+    <div class="kv"><span>Hold each note</span><span class="seg" id="segHold"><button type="button" data-v="2">2 s</button><button type="button" data-v="3">3 s</button><button type="button" data-v="4">4 s</button><button type="button" data-v="5">5 s</button></span></div>
+    <div class="kv"><span>Stay on a note until</span><span class="seg" id="segStreak"><button type="button" data-v="1">1 hit</button><button type="button" data-v="2">2 in a row</button><button type="button" data-v="3">3 in a row</button></span></div>
+    <div class="kv"><span>Call it yourself before the verdict</span><span class="seg" id="segCall"><button type="button" data-v="1">On</button><button type="button" data-v="0">Off</button></span></div>
+    <div class="kv"><span>Say the exact cents</span><span class="seg" id="segCents"><button type="button" data-v="1">On</button><button type="button" data-v="0">Off</button></span></div>
     <div class="kv"><span>A hit is within (cents)</span><span class="seg" id="segStrict"><button type="button" data-v="10">10</button><button type="button" data-v="15">15</button><button type="button" data-v="20">20</button></span></div>
     <div class="kv"><span>Note sound</span><span class="seg" id="segRef"><button type="button" data-v="piano">Piano</button><button type="button" data-v="voice">Voice</button></span></div>
     <div class="kv"><span>Say the note name first</span><span class="seg" id="segName"><button type="button" data-v="1">On</button><button type="button" data-v="0">Off</button></span></div>
@@ -76,12 +96,12 @@
     <div class="kv"><span>On a miss, play my note then the right one</span><span class="seg" id="segCmp"><button type="button" data-v="1">On</button><button type="button" data-v="0">Off</button></span></div>
     <div class="kv"><span>Run speed</span><span class="step"><button type="button" id="lvDn" aria-label="Runs slower">−</button><b id="lvV"></b><button type="button" id="lvUp" aria-label="Runs faster">+</button></span></div>
     <p class="note" id="weak"></p>
-    <p class="note">The green light by MIC shows when it hears you. The bar fills while you hold. Holds are judged in cents, on the body of the note. Runs are judged on right note or wrong note. With verdicts on Sounds: two bright ticks is a hit, a low thud is flat, a high tick is sharp.</p>
+    <p class="note">The green light by MIC shows when it hears you. The bar fills while you hold. Notes from G#4 up get fewer tries in a row, to save your voice. Holds are judged in cents, on the body of the note. Runs are judged on right note or wrong note. With verdicts on Sounds: two bright ticks is a hit, a low thud is flat, a high tick is sharp.</p>
     <button class="link" id="reset" type="button">Clear my ear-trainer history</button>
   </details>
 </div>
 <script src="engine.js?v=5"></script>
-<script src="ear-core.js?v=2"></script>
-<script src="ear.js?v=2"></script>
+<script src="ear-core.js?v=3"></script>
+<script src="ear.js?v=3"></script>
 </body>
 </html>

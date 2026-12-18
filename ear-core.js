@@ -123,6 +123,47 @@
     return { step: L.step, notes: shape.map(function (s) { return base + s; }), base: base };
   }
 
-  var api = { median: median, voicedSeconds: voicedSeconds, judgeHold: judgeHold, callTruth: callTruth, plateaus: plateaus, lineUp: lineUp, judgeRun: judgeRun, pickNote: pickNote, makeRun: makeRun, RUNS: RUNS };
+  /* ---------- leaps: it plays two notes, he sings both and holds the second ----------
+     Where he lands is what is judged. Kinds of leap, by size and direction, and how often each comes up when nothing is known about him. */
+  var LEAPS = [{ k: "d57", iv: [-5, -7], w: 3 }, { k: "d34", iv: [-3, -4], w: 2 }, { k: "d12", iv: [-2, -1], w: 1 }, { k: "u12", iv: [1, 2], w: 1 }, { k: "u34", iv: [3, 4], w: 2 }, { k: "u57", iv: [5, 7], w: 2 }];
+  function leapClass(iv) { var a = Math.abs(iv); return (iv < 0 ? "d" : "u") + (a <= 2 ? "12" : a <= 4 ? "34" : "57"); }
+  /* With his own numbers from a stage set ({base: % of cold starts in tune, c: {kind: [how many, % in tune, median cents]}}): the further a
+     kind of leap sits below his cold-start rate, the more often it comes up. A kind seen fewer than 8 times keeps its usual weight. */
+  function leapWeights(stage) {
+    var w = {}; LEAPS.forEach(function (L) { w[L.k] = L.w; });
+    if (stage && stage.c) LEAPS.forEach(function (L) { var x = stage.c[L.k]; if (x && x[0] >= 8) w[L.k] = Math.max(0.4, Math.min(5, 1 + ((stage.base || 50) - x[1]) / 10)); });
+    return w;
+  }
+  /* one leap inside [lo, hi]: the kind by weight, then its size, then where it lands; never the same leap twice running. -> {from, to, k} */
+  function pickLeap(lo, hi, w, last, rnd) {
+    var kinds = [], total = 0;
+    LEAPS.forEach(function (L) {
+      var opts = [];
+      L.iv.forEach(function (iv) { var tos = []; for (var to = lo; to <= hi; to++) { var from = to - iv; if (from >= lo && from <= hi && !(last && last.from === from && last.to === to)) tos.push(to); } if (tos.length) opts.push([iv, tos]); });
+      if (opts.length) { var x = w && w[L.k] != null ? w[L.k] : L.w; kinds.push([L.k, opts, x]); total += x; }
+    });
+    if (!kinds.length) return null;
+    var r = rnd() * total, K = kinds[kinds.length - 1];
+    for (var i = 0; i < kinds.length; i++) { r -= kinds[i][2]; if (r <= 0) { K = kinds[i]; break; } }
+    var o = K[1][Math.min(K[1].length - 1, Math.floor(rnd() * K[1].length))], to = o[1][Math.min(o[1].length - 1, Math.floor(rnd() * o[1].length))];
+    return { from: to - o[0], to: to, k: K[0] };
+  }
+  /* Follows one sung leap, reading by reading. A reading is "on the second note" when it is nearer to it than to the first and within 3.5
+     semitones of it; he has landed at the first of four such readings in a row. fr: the landing, timed from its start, in cents from the second
+     note. all: everything he sang, in cents from the second note (what gets judged if he never lands). fromT: seconds spent on the first note. */
+  function LeapTracker(from, to) { this.from = from; this.to = to; this.lim = Math.min(3.5, Math.abs(to - from) / 2); this.fr = []; this.all = []; this.run = []; this.t0 = null; this.fromT = 0; this.last = null; }
+  LeapTracker.prototype.push = function (t, midi) {
+    var dTo = Math.abs(midi - this.to), dFrom = Math.abs(midi - this.from), onTo = dTo <= this.lim && dTo < dFrom, c = 100 * (midi - this.to), i;
+    this.all.push({ t: t, c: c });
+    if (this.t0 == null) {
+      if (onTo) {
+        this.run.push({ t: t, c: c });
+        if (this.run.length >= 4) { this.t0 = this.run[0].t; for (i = 0; i < this.run.length; i++) this.fr.push({ t: this.run[i].t - this.t0, c: this.run[i].c }); }
+      } else { this.run = []; if (dFrom <= Math.max(1, this.lim)) this.fromT += this.last == null ? 0.016 : Math.min(0.05, t - this.last); }
+    } else if (onTo) this.fr.push({ t: t - this.t0, c: c });
+    this.last = t; return this.t0 != null;
+  };
+
+  var api = { LEAPS: LEAPS, leapClass: leapClass, leapWeights: leapWeights, pickLeap: pickLeap, LeapTracker: LeapTracker, median: median, voicedSeconds: voicedSeconds, judgeHold: judgeHold, callTruth: callTruth, plateaus: plateaus, lineUp: lineUp, judgeRun: judgeRun, pickNote: pickNote, makeRun: makeRun, RUNS: RUNS };
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.EAR = api;
 })(typeof window !== "undefined" ? window : this);

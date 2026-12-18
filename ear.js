@@ -26,14 +26,15 @@
   const PATIENCE = FAST ? 3 : 7;        // how long it waits for him to start
   const GAPMAX = 0.6;                   // a break in his note shorter than this is still the same note
   const MINNOTE = 1.0;                  // anything shorter is not a note: ignored, never scolded
-  const fresh = () => ({ v: 1, lo: 50, hi: 67, hold: 4, strict: 15, voice: true, cmp: "voice", line: "first", mode: "both", sayName: true, ref: "piano", callFirst: true, streak: 3, sayCents: true, seen: 0, notes: {}, run: { level: 0, clean: 0, miss: 0 }, tot: { holds: 0, hits: 0, runs: 0, clean: 0, calls: 0, right: 0 }, hist: [] });
+  const fresh = () => ({ v: 1, lo: 50, hi: 67, hold: 4, strict: 15, voice: true, cmp: "voice", line: "first", mode: "both", sayName: true, ref: "piano", callFirst: true, streak: 3, sayCents: true, seen: 0, notes: {}, leaps: {}, stage: null, run: { level: 0, clean: 0, miss: 0 }, tot: { holds: 0, hits: 0, runs: 0, clean: 0, calls: 0, right: 0, leaps: 0, lhits: 0 }, hist: [] });
   let S = (() => { try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.v === 1) return Object.assign(fresh(), s); } catch (e) {} return fresh(); })();
   let canSave = true;
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); canSave = true; } catch (e) { canSave = false; } };
-  const fit = () => { S.lo = Math.max(LO, Math.min(S.lo, HI - 7)); S.hi = Math.max(S.lo + 7, Math.min(S.hi, HI)); if ([1, 2, 3].indexOf(S.streak) < 0) S.streak = 3; if (S.compare != null) { if (S.compare === false) S.cmp = "off"; delete S.compare; } if (["voice", "piano", "off"].indexOf(S.cmp) < 0) S.cmp = "voice"; if (["first", "always", "off"].indexOf(S.line) < 0) S.line = "first"; S.tot.calls = S.tot.calls || 0; S.tot.right = S.tot.right || 0; if (!Array.isArray(S.hist)) S.hist = []; if (["both", "holds", "runs"].indexOf(S.mode) < 0) S.mode = "both"; if (S.ref !== "voice") S.ref = "piano"; };
+  const fit = () => { S.lo = Math.max(LO, Math.min(S.lo, HI - 7)); S.hi = Math.max(S.lo + 7, Math.min(S.hi, HI)); if ([1, 2, 3].indexOf(S.streak) < 0) S.streak = 3; if (S.compare != null) { if (S.compare === false) S.cmp = "off"; delete S.compare; } if (["voice", "piano", "off"].indexOf(S.cmp) < 0) S.cmp = "voice"; if (["first", "always", "off"].indexOf(S.line) < 0) S.line = "first"; S.tot.calls = S.tot.calls || 0; S.tot.right = S.tot.right || 0; if (!Array.isArray(S.hist)) S.hist = []; S.tot.leaps = S.tot.leaps || 0; S.tot.lhits = S.tot.lhits || 0; if (!S.leaps || typeof S.leaps !== "object") S.leaps = {}; if (["both", "holds", "leaps", "runs"].indexOf(S.mode) < 0) S.mode = "both"; if (S.ref !== "voice") S.ref = "piano"; };
   fit();
   if (Q.level != null) S.run.level = +Q.level; if (Q.mode) S.mode = Q.mode; if (Q.voice != null) S.voice = Q.voice === "1"; if (Q.compare != null) S.cmp = Q.compare === "0" ? "off" : Q.compare === "1" ? "piano" : Q.compare; if (Q.line) S.line = Q.line; if (Q.ref) S.ref = Q.ref; if (Q.streak) S.streak = +Q.streak; if (Q.cents != null) S.sayCents = Q.cents === "1"; if (Q.call != null) S.callFirst = Q.call !== "off";
   const NEED = () => FAST ? 2 : S.hold;
+  const NLEAPS = +Q.leaps || 2, inMode = k => S.mode === "both" || S.mode === k;
   const NHOLDS = () => +Q.holds || (S.streak > 1 ? 3 : 5);     // notes per round of holds: fewer when each one has to be hit several times running
   const LOG = [], TL = []; window.__ear = { log: LOG, tl: TL, state: () => S };
   const log = (k, d) => { LOG.push(Object.assign({ k, at: Date.now(), t: AC ? Math.round(AC.currentTime * 1000) / 1000 : 0 }, d || {})); if (LOG.length > 3000) LOG.splice(0, 1000); };
@@ -200,37 +201,42 @@
   async function tell(id, kind, clip, gap) { log("tell", { kind, clip }); let e = say(clip, gap); if (e == null) e = cue(kind, gap); await untilAC(e, id); return alive(id); }   // say it; with the voice off, the sound for it
 
   /* ---------- test singer: a plain tone straight into the listener, never to the speaker ---------- */
-  function simSing(when, seq, cents) {
+  function simSing(when, seq, cents, lastOnly) {
     const o = AC.createOscillator(), g = AC.createGain(); o.type = "triangle"; o.connect(g); g.connect(simBus); let t = when;
-    o.frequency.setValueAtTime(VG.midiToHz(seq[0].m + cents / 100), when);
-    seq.forEach((n, i) => { if (i) { o.frequency.setValueAtTime(VG.midiToHz(seq[i - 1].m + cents / 100), t); o.frequency.exponentialRampToValueAtTime(VG.midiToHz(n.m + cents / 100), t + 0.02); } t += n.d; });
+    const f = i => VG.midiToHz(seq[i].m + (lastOnly && i < seq.length - 1 ? 0 : cents) / 100);
+    o.frequency.setValueAtTime(f(0), when);
+    seq.forEach((n, i) => { if (i) { o.frequency.setValueAtTime(f(i - 1), t); o.frequency.exponentialRampToValueAtTime(f(i), t + 0.02); } t += n.d; });
     g.gain.setValueAtTime(0.0001, when); g.gain.exponentialRampToValueAtTime(0.3, when + 0.03); g.gain.setValueAtTime(0.3, t - 0.03); g.gain.exponentialRampToValueAtTime(0.0001, t); o.start(when); o.stop(t + 0.05);
   }
   let simN = 0; const simSeq = SIM && SIM.indexOf("seq:") === 0 ? SIM.slice(4).split(",").map(Number) : null;
   const simCents = () => simSeq ? simSeq[simN++ % simSeq.length] : SIM === "rand" ? [0, 0, 5, -8, -22, 26, -40, 45][Math.floor(Math.random() * 8)] : +SIM || 0;
-  function simPlan(openAt, seq) {
+  function simPlan(openAt, seq, lastOnly) {
     if (Q.silent === "1") return; let t = Q.early === "1" ? AC.currentTime + 0.03 : openAt + 0.35;      // early: he comes in the moment the piano stops, before it has opened up
     if (Q.blip === "1") { simSing(openAt + 0.1, [{ m: seq[0].m, d: 0.25 }], 0); t = openAt + 1.3; }
-    if (Q.short) seq = [{ m: seq[0].m, d: +Q.short }];
-    simSing(t, seq, simCents()); log("sim", { at: t - openAt });
+    if (Q.short && !lastOnly) seq = [{ m: seq[0].m, d: +Q.short }];
+    simSing(t, seq, simCents(), lastOnly); log("sim", { at: t - openAt });
   }
 
   /* ---------- screen ---------- */
   function show(cls, word, sub) { const w = $("#word"); w.className = cls || ""; w.textContent = word; if (sub != null) $("#sub").textContent = sub; }
-  function big(text, small) { const n = $("#note"); n.textContent = text; n.classList.toggle("small", !!small); }
+  function big(text, small) { const n = $("#note"); n.textContent = text; n.classList.toggle("small", small === true); n.classList.toggle("mid", small === "mid"); }
   function bar(x) { const b = $("#bar"); b.classList.toggle("on", x >= 0); if (x >= 0) b.firstElementChild.style.width = Math.round(Math.min(1, x) * 100) + "%"; }
   function micChip() { const on = heard(), m = $("#mic"); m.classList.toggle("on", on); if (!on) m.classList.remove("hear"); m.querySelector("b").textContent = on ? "MIC ON" : "MIC OFF"; }
   const hear = on => { $("#mic").classList.toggle("hear", !!on); };
   const mmss = s => Math.floor(s / 60) + ":" + (s % 60 < 10 ? "0" : "") + Math.floor(s % 60);
   let shown = null;
   function tally(keep) {                                      // keep: redraw the clock only, leave the score as it was (while he is making his call, so the score cannot tip him off)
-    if (!keep || !shown) shown = { hits: ses.hits, holds: ses.holds, right: ses.right, calls: ses.calls, clean: ses.clean, runs: ses.runs };
-    $("#tHolds").textContent = shown.hits + "/" + shown.holds; $("#tCalls").textContent = shown.right + "/" + shown.calls; $("#tRuns").textContent = shown.clean + "/" + shown.runs; $("#tTime").textContent = mmss(ses.base + (ses.t0 ? (Date.now() - ses.t0) / 1000 : 0)); }
+    if (!keep || !shown) shown = { hits: ses.hits, holds: ses.holds, lhits: ses.lhits, leaps: ses.leaps, right: ses.right, calls: ses.calls, clean: ses.clean, runs: ses.runs };
+    $("#tHolds").textContent = shown.hits + "/" + shown.holds; $("#tLeaps").textContent = shown.lhits + "/" + shown.leaps; $("#tCalls").textContent = shown.right + "/" + shown.calls; $("#tRuns").textContent = shown.clean + "/" + shown.runs;
+    $("#cHolds").hidden = !(inMode("holds") || shown.holds); $("#cLeaps").hidden = !(inMode("leaps") || shown.leaps); $("#cRuns").hidden = !(inMode("runs") || shown.runs); $("#cCalls").hidden = !((S.callFirst && S.mode !== "runs") || shown.calls); $("#tTime").textContent = mmss(ses.base + (ses.t0 ? (Date.now() - ses.t0) / 1000 : 0)); }
   const SEGS = [["#segHold", () => S.hold], ["#segStrict", () => S.strict], ["#segVoice", () => S.voice ? 1 : 0], ["#segName", () => S.sayName ? 1 : 0], ["#segCmp", () => S.cmp], ["#segLine", () => S.line], ["#segRef", () => S.ref], ["#segMode", () => S.mode], ["#segCall", () => S.callFirst ? 1 : 0], ["#segStreak", () => S.streak], ["#segCents", () => S.sayCents ? 1 : 0]];
   function settings() {
     $("#loV").textContent = VG.noteName(S.lo); $("#hiV").textContent = VG.noteName(S.hi); $("#lvV").textContent = (S.run.level + 1) + " of " + EAR.RUNS.length;
     SEGS.forEach(x => { document.querySelectorAll(x[0] + " button").forEach(b => b.classList.toggle("on", b.dataset.v === String(x[1]()))); });
     const rows = Object.keys(S.notes).map(m => { const r = S.notes[m].r || []; return { m: +m, n: r.length, hit: r.reduce((a, b) => a + b, 0) }; }).filter(x => x.n >= 4).sort((a, b) => a.hit / a.n - b.hit / b.n).slice(0, 4);
+    const LN = { d57: "down a fourth or fifth", d34: "down a third", d12: "a step down", u12: "a step up", u34: "up a third", u57: "up a fourth or fifth" };
+    $("#stage").textContent = S.stage ? "Leaps follow your " + S.stage.src + ". In tune there: " + EAR.LEAPS.filter(L => S.stage.c[L.k] && S.stage.c[L.k][0] >= 8).sort((a, b) => S.stage.c[a.k][1] - S.stage.c[b.k][1]).map(L => { const x = S.stage.c[L.k]; return LN[L.k] + " " + x[1] + " %" + (x[2] > 12 ? " (lands sharp)" : x[2] < -12 ? " (lands flat)" : ""); }).join(", ") + ". Cold starts " + S.stage.base + " %. The lower the number, the more that leap comes up."
+      : "Leaps: fourths, fifths and thirds come up most, steps least.";
     $("#weak").textContent = rows.length ? "Your weakest notes lately: " + rows.map(x => VG.noteName(x.m) + " " + x.hit + " of " + x.n).join(", ") + ". They come up more often." : "After a few rounds your weakest notes show here, and they come up more often.";
   }
 
@@ -241,31 +247,32 @@
      A START within ten minutes of the last one carries the same session on, score and clock included; later than that starts a new row. */
   const SAME = (+Q.same || 600) * 1000, KEEP = 200;
   function sesFrom(p, t0) {
-    return p ? { holds: p.h, hits: p.hi, runs: p.r, clean: p.c, calls: p.ca || 0, right: p.cr || 0, noTap: 0, asked: 2, t0, base: p.s || 0, marks: p.mk || 0, rec: p }
-             : { holds: 0, hits: 0, runs: 0, clean: 0, calls: 0, right: 0, noTap: 0, asked: 0, t0, base: 0, marks: 0, rec: null };
+    return p ? { holds: p.h, hits: p.hi, leaps: p.l || 0, lhits: p.lh || 0, runs: p.r, clean: p.c, calls: p.ca || 0, right: p.cr || 0, noTap: 0, asked: 2, t0, base: p.s || 0, marks: p.mk || 0, rec: p }
+             : { holds: 0, hits: 0, leaps: 0, lhits: 0, runs: 0, clean: 0, calls: 0, right: 0, noTap: 0, asked: 0, t0, base: 0, marks: 0, rec: null };
   }
   function recent() { const p = S.hist.length ? S.hist[S.hist.length - 1] : null; return p && Date.now() - p.e < SAME ? p : null; }
-  function bank(note, hit, quiet) {                                    // write the session as it stands; with a note, count that hold under its note too
+  function bank(note, hit, quiet, kind) {                       // kind: this was a leap of that kind, counted under it instead of under a note                                    // write the session as it stands; with a note, count that hold under its note too
     const now = Date.now();
-    if (!ses.rec) { if (!(ses.holds + ses.runs)) return; ses.rec = { t: ses.t0 || now, n: {} }; S.hist.push(ses.rec); if (S.hist.length > KEEP) S.hist.splice(0, S.hist.length - KEEP); }
-    const r = ses.rec; r.e = now; r.s = Math.round(ses.base + (ses.t0 ? (now - ses.t0) / 1000 : 0)); r.h = ses.holds; r.hi = ses.hits; r.r = ses.runs; r.c = ses.clean; r.ca = ses.calls; r.cr = ses.right; r.mk = ses.marks;
-    if (note != null) { const x = r.n[note] || (r.n[note] = [0, 0]); x[1]++; if (hit) x[0]++; }
+    if (!ses.rec) { if (!(ses.holds + ses.runs + ses.leaps)) return; ses.rec = { t: ses.t0 || now, n: {} }; S.hist.push(ses.rec); if (S.hist.length > KEEP) S.hist.splice(0, S.hist.length - KEEP); }
+    const r = ses.rec; r.e = now; r.s = Math.round(ses.base + (ses.t0 ? (now - ses.t0) / 1000 : 0)); r.h = ses.holds; r.hi = ses.hits; r.l = ses.leaps; r.lh = ses.lhits; r.r = ses.runs; r.c = ses.clean; r.ca = ses.calls; r.cr = ses.right; r.mk = ses.marks;
+    if (kind) { const L = r.lv || (r.lv = {}), x = L[kind] || (L[kind] = [0, 0]); x[1]++; if (hit) x[0]++; }
+    else if (note != null) { const x = r.n[note] || (r.n[note] = [0, 0]); x[1]++; if (hit) x[0]++; }
     save(); if (!quiet) history();
   }
   const pct = (a, b) => b ? Math.round(100 * a / b) + " %" : "";
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   function history() {
-    const H = S.hist, T = S.tot, box = $("#sessions"), all = T.holds ? "All time: " + T.hits + " of " + T.holds + " holds hit (" + pct(T.hits, T.holds) + ")." : "";
+    const H = S.hist, T = S.tot, box = $("#sessions"), all = T.holds || T.leaps ? "All time: " + [T.holds ? T.hits + " of " + T.holds + " holds hit (" + pct(T.hits, T.holds) + ")" : "", T.leaps ? T.lhits + " of " + T.leaps + " leaps landed" : ""].filter(Boolean).join(", ") + "." : "";
     const when = t => { const d = new Date(t); return d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }) + " · " + d.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }); };
     const mins = sec => sec < 90 ? Math.max(1, Math.round(sec)) + " sec" : Math.round(sec / 60) + " min";
     $("#histSum").textContent = "Sessions" + (H.length ? " (" + H.length + ")" : "");
-    $("#saved").textContent = !canSave ? "This browser is not letting the page save anything, so sessions will not be kept. Open it in Safari, not in a private tab." : H.length ? "Saved on this phone as you go. " + all : T.holds ? all + " Sessions are logged from now on, saved on this phone as you go." : "Every session is saved on this phone as you go.";
+    $("#saved").textContent = !canSave ? "This browser is not letting the page save anything, so sessions will not be kept. Open it in Safari, not in a private tab." : H.length ? "Saved on this phone as you go. " + all : T.holds || T.leaps ? all + " Sessions are logged from now on, saved on this phone as you go." : "Every session is saved on this phone as you go.";
     box.textContent = "";
     H.slice(-30).reverse().forEach(r => {
       const row = el("div", "srow"), top = el("div", "top");
-      top.appendChild(el("span", "", when(r.t) + " · " + mins(r.s))); top.appendChild(el("b", "", r.h ? pct(r.hi, r.h) : "")); row.appendChild(top);
-      row.appendChild(el("div", "det", [r.h ? "Holds " + r.hi + " of " + r.h : "", r.ca ? "Calls right " + r.cr + " of " + r.ca : "", r.r ? "Runs " + r.c + " of " + r.r : ""].filter(Boolean).join(" · ")));
-      if (r.h) { const m = el("div", "meter"), i = el("i"); i.style.width = Math.round(100 * r.hi / r.h) + "%"; m.appendChild(i); row.appendChild(m); }
+      top.appendChild(el("span", "", when(r.t) + " · " + mins(r.s))); top.appendChild(el("b", "", r.h ? pct(r.hi, r.h) : r.l ? pct(r.lh, r.l) : "")); row.appendChild(top);
+      row.appendChild(el("div", "det", [r.h ? "Holds " + r.hi + " of " + r.h : "", r.l ? "Leaps " + r.lh + " of " + r.l : "", r.ca ? "Calls right " + r.cr + " of " + r.ca : "", r.r ? "Runs " + r.c + " of " + r.r : ""].filter(Boolean).join(" · ")));
+      if (r.h || r.l) { const m = el("div", "meter"), i = el("i"); i.style.width = Math.round(100 * (r.h ? r.hi / r.h : r.lh / r.l)) + "%"; m.appendChild(i); row.appendChild(m); }
       box.appendChild(row);
     });
     if (H.length > 30) box.appendChild(el("p", "note", "Showing the last 30 of " + H.length + "."));
@@ -346,6 +353,44 @@
       }, 16);
     });
   }
+  /* A leap: he sings the first note, then the second, and holds the second. Everything he sings is followed (EAR.LeapTracker); the hold is
+     timed from where he lands. -> the same shape as listenHold, with fr = the landing. leap: he was heard on the first note too.
+     lost: he sang for a second or more and never settled on the second note; then fr is everything he sang, so it is judged as a wrong note. */
+  function listenLeap(id, from, to, openAt, live) {
+    return new Promise(res => {
+      const need = NEED(), g = gate(), stuck = stall(id), T = tapeNew(), lo = Math.min(from, to) - 5, hi = Math.max(from, to) + 5;
+      let tr = null, t0 = 0, lastV = 0, lastOn = 0, shown = false, since = openAt, tried = 0;
+      if (SIM != null) simPlan(openAt, Q.noleap === "1" ? [{ m: from, d: need + 0.9 }] : [{ m: from, d: 0.45 }, { m: to, d: need + 0.5 }], true);
+      const iv = setInterval(() => {
+        const end = r => { clearInterval(iv); hear(false); if (live) traceOn(false); if (r && tr && tr.t0 != null && !r.lost) { r.tape = T; r.t0 = t0 + tr.t0; r.last = lastOn; } res(r); };
+        if (!alive(id)) return end(null);
+        if (stuck()) return;
+        const now = AC.currentTime, p = frame(null, { min: lo, max: hi });
+        if (now < openAt) { if (now > openAt - 0.12) g.feed(det.rms || 0); return; }
+        tapeGrab(T, now, !tr);
+        if (!shown) { shown = true; show("sing", "SING", "Both notes. Hold the second till the click."); bar(0); log("open", { leap: [from, to], live: !!live }); if (live) traceOn(true); }
+        if (p) {
+          if (!tr && p.rms >= g.at(now - openAt)) { tr = new EAR.LeapTracker(from, to); t0 = now; }
+          if (tr) { lastV = now; const was = tr.fr.length; tr.push(now - t0, p.midi); if (tr.fr.length > was) lastOn = now; if (live && tr.t0 != null) traceDraw(tr.fr, need); }
+        }
+        hear(p && tr);
+        if (tr) {
+          const landed = tr.t0 != null, dur = landed ? EAR.voicedSeconds(tr.fr) : 0;
+          bar(landed && dur >= 0.2 ? (now - t0 - tr.t0) / need : 0);
+          if (landed && now - t0 - tr.t0 >= need && dur >= 0.75 * need) { cue("click"); return end({ fr: tr.fr, full: true, dur, leap: tr.fromT >= 0.1 }); }
+          if (now - lastV > GAPMAX || (landed && now - lastOn > GAPMAX + 0.4) || now - t0 > need + 6) {      // he stopped, or left the second note, or it has gone on too long
+            const sang = EAR.voicedSeconds(tr.all);
+            if (landed && dur >= MINNOTE) return end({ fr: tr.fr, full: false, dur, leap: tr.fromT >= 0.1 });
+            if (sang >= MINNOTE) return end({ fr: tr.all, full: false, dur: sang, leap: false, lost: true });
+            log("ignored", { dur: Math.round(sang * 100) / 100 }); since = now; bar(0); tr = null; if (live) traceDraw([], need);
+            if (sang >= 0.4) { tried = Math.max(tried, sang); show("sing", "SING", "That was too short to read. Both notes, and hold the second till the click."); }
+          }
+        }
+        if (!tr && now - since > (tried ? 2.5 : PATIENCE)) return end({ fr: [], full: false, dur: 0, tried });
+        if (now - openAt > PATIENCE + need + 12) return end({ fr: [], full: false, dur: 0 });
+      }, 16);
+    });
+  }
   /* The same for a run: it ends when he has been quiet for a moment. -> {fr, early}
      early: he was already singing when it opened up (the moment before was about as loud as his own first notes), so the start of his run was lost. */
   function listenRun(id, seq, openAt) {
@@ -387,6 +432,9 @@
     if (j.v === "wrong") return "That's a different note.";
     return where;
   }
+  function markLeap(kind, hit) { const s = S.leaps[kind] || (S.leaps[kind] = { r: [] }); s.r.push(hit ? 1 : 0); if (s.r.length > 20) s.r.shift(); }
+  /* how often each kind of leap comes up: the usual weights, or his stage numbers when he has loaded them, leaning toward the kinds he has been missing here */
+  function leapW() { const w = EAR.leapWeights(S.stage); Object.keys(w).forEach(k => { const r = S.leaps[k] && S.leaps[k].r || []; if (r.length >= 4) w[k] *= 0.6 + 1.2 * (1 - r.reduce((a, b) => a + b, 0) / r.length); }); return w; }
   function mark(note, hit) { const s = S.notes[note] || (S.notes[note] = { r: [] }); s.r.push(hit ? 1 : 0); if (s.r.length > 12) s.r.shift(); }
   function halt(id, word, sub) { if (!alive(id)) return; running = false; stop(word, sub); }
   async function micOK(id) {                                   // a phone can mute the mic for a moment (a notification, a route change): give it a second and a half before calling it gone
@@ -427,24 +475,25 @@
   }
   /* One note until he owns it: the set number of hits in a row (one fewer tries and a lower bar on the top notes), or it moves on and the note
      comes back later. The first time he gets its name and the full piano note; repeats get a short note and no talk. */
-  async function holdRep(id, note) {
-    const top = note >= TOP, goal = top ? Math.min(S.streak, 2) : S.streak, maxMiss = top ? 3 : goal > 1 ? 6 : 3;
+  async function holdRep(id, note, from, kind) {               // from, kind: a leap from that note onto this one (the landing is what is held and judged)
+    const leap = from != null, top = note >= TOP, goal = top ? Math.min(S.streak, 2) : S.streak, maxMiss = top ? 3 : goal > 1 ? 6 : 3;
     let streak = 0, misses = 0, shorts = 0, replay = "full", tryNo = 0;
     while (alive(id)) {
       if (!(await micOK(id))) return;
       $("#mode").textContent = modeBase + (goal > 1 ? " · " + streak + " of " + goal + " in a row" : "");
       if (replay !== "none") {
-        sniff(); big(VG.noteName(note)); show("call", "LISTEN", ""); bar(-1);
-        if (replay === "full" && S.sayName && !(await wait(say("n" + note, 0.3), id))) return;
-        if (!(await wait(ref([{ m: note, d: replay === "full" ? REFLEN : Math.min(REFLEN, 1.0) }], 1, replay === "full" ? 0.12 : 0.25), id))) return;
+        sniff(); if (leap) big(VG.noteName(from) + " \u2192 " + VG.noteName(note), "mid"); else big(VG.noteName(note)); show("call", "LISTEN", leap ? "Two notes." : ""); bar(-1);
+        if (replay === "full" && S.sayName) { if (leap) say("n" + from, 0.3); if (!(await wait(say("n" + note, leap ? 0.05 : 0.3), id))) return; }
+        const seq = leap ? [{ m: from, d: FAST ? 0.3 : 0.55 }, { m: note, d: FAST ? 0.45 : replay === "full" ? 1.1 : 0.8 }] : [{ m: note, d: replay === "full" ? REFLEN : Math.min(REFLEN, 1.0) }];
+        if (!(await wait(ref(seq, 1, replay === "full" ? 0.12 : 0.25), id))) return;
       }
       const live = S.line === "always" || (S.line === "first" && tryNo === 0);
-      const r = await listenHold(id, note, busy + GUARD + lat(), live); if (!r || !alive(id)) return;
+      const r = await (leap ? listenLeap(id, from, note, busy + GUARD + lat(), live) : listenHold(id, note, busy + GUARD + lat(), live)); if (!r || !alive(id)) return;
       bar(-1);
       const need = NEED(), j = EAR.judgeHold(r.fr, need, S.strict, MINNOTE); if (j.v !== "silent") tryNo++;
-      log("hold", { note, v: j.v, live, full: r.full, cents: j.cents == null ? null : Math.round(j.cents), drift: j.drift == null ? null : Math.round(j.drift), land: j.land == null ? null : Math.round(j.land), dur: j.dur == null ? 0 : Math.round(j.dur * 100) / 100 });
+      log("hold", { note, from: leap ? from : null, lost: !!r.lost, v: j.v, live, full: r.full, cents: j.cents == null ? null : Math.round(j.cents), drift: j.drift == null ? null : Math.round(j.drift), land: j.land == null ? null : Math.round(j.land), dur: j.dur == null ? 0 : Math.round(j.dur * 100) / 100 });
       if (j.v === "silent" && r.tried) {                         // he sang, but under a second: nothing to judge, so the only thing to say is hold it
-        quiet = 0; streak = 0; show("warn", "TOO SHORT", "That was under a second. Hold it till the click.");
+        quiet = 0; streak = 0; show("warn", "TOO SHORT", leap ? "That was under a second. Both notes, and hold the second till the click." : "That was under a second. Hold it till the click.");
         if (!(await tell(id, "other", "short", 0.1)) || ++shorts >= 3) return;
         await sleep(0.3); replay = "note"; continue;
       }
@@ -456,7 +505,9 @@
         if (!(await tell(id, "other", "short", 0.25)) || ++shorts >= 3) return;
         await sleep(0.3); replay = "note"; continue;
       }
-      ses.holds++; S.tot.holds++; if (j.v === "hit") { ses.hits++; S.tot.hits++; } mark(note, j.v === "hit"); bank(note, j.v === "hit", true);      // counted and saved the moment it is judged; shown after his call
+      const hit = j.v === "hit";                                // counted and saved the moment it is judged; shown after his call
+      if (leap) { ses.leaps++; S.tot.leaps++; if (hit) { ses.lhits++; S.tot.lhits++; } markLeap(kind, hit); bank(null, hit, true, kind); }
+      else { ses.holds++; S.tot.holds++; if (hit) { ses.hits++; S.tot.hits++; } mark(note, hit); bank(note, hit, true); }
       let called = "";
       if (S.callFirst && !live && ses.noTap < 2) {              // his call first, then the truth (not when he has just watched the line: he has seen the answer)
         const truth = EAR.callTruth(j.cents, S.strict); show("sing", "CALL IT", "Flat, on it, or sharp?");
@@ -470,11 +521,11 @@
         }
       }
       bank();
-      show(CLS[j.v] || "bad", WORD[j.v], detail(j) + (j.partial ? " " + held : "") + called); tally(); settings();
+      show(CLS[j.v] || "bad", WORD[j.v], (r.lost ? "You never settled on the second note." : detail(j)) + (j.partial && !r.lost ? " " + held : "") + (leap && !r.lost && r.leap === false ? " Sing the first note too." : "") + called); tally(); settings();
       if (!(await tellAll(id, j.v, verdictClips(j), 0.2))) return;
       $("#calls").hidden = true;
       if (j.v === "hit") {
-        if (++streak >= goal) { if (goal > 1) { $("#mode").textContent = modeBase + " · " + streak + " of " + goal + " in a row"; show("good", goal + " IN A ROW", "Next note."); await tell(id, "hit", "row" + goal, 0.15); } return; }
+        if (++streak >= goal) { if (goal > 1) { $("#mode").textContent = modeBase + " · " + streak + " of " + goal + " in a row"; show("good", goal + " IN A ROW", leap ? "Next leap." : "Next note."); await tell(id, "hit", "row" + goal, 0.15); } return; }
         await sleep(0.15); replay = "note"; continue;
       }
       streak = 0;
@@ -540,13 +591,13 @@
     const id = ++RUN; quiet = 0; ses = sesFrom(recent(), Date.now()); tally(); log("start", { carried: !!ses.rec });
     const btn = $("#go"); btn.textContent = "STOP"; btn.classList.add("stop");
     const tk = setInterval(() => { if (alive(id)) tally(!!callDone); else clearInterval(tk); }, 1000);
-    const long = S.seen < 3, first = { holds: true, runs: true }; S.seen++; save(); let last = null, nh = 0, nr = 0;
+    const long = S.seen < 3, first = { holds: true, leaps: true, runs: true }; S.seen++; save(); let last = null, lastLeap = null, nh = 0, nl = 0, nr = 0;
     while (alive(id)) {
-      if (S.mode !== "runs") {
+      if (inMode("holds")) {
         $("#mode").textContent = "Holds";
         if (first.holds || S.mode === "both") { big(""); bar(-1); show("call", "HOLDS", "It plays a note. You sing it back and hold it till the click."); if (!(await tell(id, "tick", first.holds && long ? "holds_intro" : "holds", 0.3))) break; await sleep(0.3); }
         first.holds = false;
-        for (let i = 0; i < NHOLDS() && alive(id) && S.mode !== "runs"; i++) {
+        for (let i = 0; i < NHOLDS() && alive(id) && inMode("holds"); i++) {
           let n = Q.note != null ? +Q.note : EAR.pickNote(S.lo, S.hi, S.notes, last, Math.random);
           for (let k = 0; k < 8 && Q.note == null && last != null && last >= TOP && n >= TOP; k++) n = EAR.pickNote(S.lo, S.hi, S.notes, last, Math.random);      // never two top notes back to back
           last = n; nh++; modeBase = S.mode === "both" ? "Note " + (i + 1) + " of " + NHOLDS() : "Note " + nh; $("#mode").textContent = modeBase;
@@ -554,12 +605,26 @@
         }
         if (!alive(id)) break; await clock(id); if (!alive(id)) break;
       }
-      if (S.mode !== "holds") {
+      if (inMode("leaps")) {
+        $("#mode").textContent = "Leaps";
+        if (first.leaps || S.mode === "both") { big(""); bar(-1); show("call", "LEAPS", "It plays two notes. You sing both and hold the second till the click."); if (!(await tell(id, "tick", first.leaps && S.seenLeaps !== 1 ? "leaps_intro" : "leaps", 0.3))) break; S.seenLeaps = 1; save(); await sleep(0.3); }
+        first.leaps = false;
+        for (let i = 0; i < NLEAPS && alive(id) && inMode("leaps"); i++) {
+          let L = Q.leap ? { from: +Q.leap.split(",")[0], to: +Q.leap.split(",")[1] } : EAR.pickLeap(S.lo, S.hi, leapW(), lastLeap, Math.random);
+          for (let k = 0; k < 8 && !Q.leap && L && lastLeap && lastLeap.to >= TOP && L.to >= TOP; k++) L = EAR.pickLeap(S.lo, S.hi, leapW(), lastLeap, Math.random);
+          if (!L) break;
+          if (!L.k) L.k = EAR.leapClass(L.to - L.from);
+          lastLeap = L; nl++; modeBase = S.mode === "both" ? "Leap " + (i + 1) + " of " + NLEAPS : "Leap " + nl; $("#mode").textContent = modeBase;
+          await holdRep(id, L.to, L.from, L.k); await sleep(0.4);
+        }
+        if (!alive(id)) break; await clock(id); if (!alive(id)) break;
+      }
+      if (inMode("runs")) {
         $("#mode").textContent = "Runs";
         if (first.runs || S.mode === "both") { big(""); bar(-1); show("call", "RUNS", "It plays a run. You sing it back."); if (!(await tell(id, "tick", first.runs && long ? "runs_intro" : "runs", 0.3))) break; await sleep(0.3); }
         first.runs = false;
         const span = Math.max.apply(null, [].concat.apply([], EAR.RUNS[S.run.level].shapes)), key = S.lo + Math.floor(Math.random() * Math.max(1, S.hi - span - S.lo + 1));   // a new key every round
-        for (let i = 0; i < NRUNS && alive(id) && S.mode !== "holds"; i++) {
+        for (let i = 0; i < NRUNS && alive(id) && inMode("runs"); i++) {
           nr++; $("#mode").textContent = (S.mode === "both" ? "Run " + (i + 1) + " of " + NRUNS : "Run " + nr) + " · speed " + (S.run.level + 1);
           await runRep(id, key); await sleep(0.45);
         }
@@ -570,7 +635,7 @@
   function stop(word, sub) {
     RUN++; hush(); wake(false); hear(false); bar(-1); callsOff(); traceOn(false); log("stop");
     const btn = $("#go"); btn.textContent = "START"; btn.classList.remove("stop"); $("#mode").textContent = "Stopped"; big("");
-    const sum = ses.holds + ses.runs ? "Holds: " + ses.hits + " of " + ses.holds + " hit." + (ses.calls ? " Your calls: " + ses.right + " of " + ses.calls + " right." : "") + " Runs: " + ses.clean + " of " + ses.runs + " clean." : "";
+    const sum = [ses.holds ? "Holds: " + ses.hits + " of " + ses.holds + " hit." : "", ses.leaps ? "Leaps: " + ses.lhits + " of " + ses.leaps + " landed." : "", ses.calls ? "Your calls: " + ses.right + " of " + ses.calls + " right." : "", ses.runs ? "Runs: " + ses.clean + " of " + ses.runs + " clean." : ""].filter(Boolean).join(" ");
     show(word ? "warn" : "", word || "STOPPED", sub ? sub + (sum ? " " + sum : "") : (sum ? sum + " " : "") + "Tap START to go again."); settings();
     if (ses.t0) { ses.base += (Date.now() - ses.t0) / 1000; ses.t0 = 0; } bank(); tally(); micChip();
   }
@@ -596,11 +661,25 @@
   $("#lvDn").onclick = () => { S.run.level = Math.max(0, S.run.level - 1); S.run.clean = S.run.miss = 0; save(); settings(); };
   $("#lvUp").onclick = () => { S.run.level = Math.min(EAR.RUNS.length - 1, S.run.level + 1); S.run.clean = S.run.miss = 0; save(); settings(); };
   [["#segHold", v => { S.hold = +v; }], ["#segStrict", v => { S.strict = +v; }], ["#segVoice", v => { S.voice = v === "1"; }], ["#segName", v => { S.sayName = v === "1"; }], ["#segCmp", v => { S.cmp = v; }], ["#segLine", v => { S.line = v; }], ["#segRef", v => { S.ref = v; }], ["#segMode", v => { S.mode = v; }], ["#segCall", v => { S.callFirst = v === "1"; }], ["#segStreak", v => { S.streak = +v; }], ["#segCents", v => { S.sayCents = v === "1"; }]].forEach(x => {
-    document.querySelectorAll(x[0] + " button").forEach(b => { b.onclick = () => { x[1](b.dataset.v); fit(); save(); settings(); if (!running && $("#word").textContent === "READY") $("#sub").textContent = idle(); }; });
+    document.querySelectorAll(x[0] + " button").forEach(b => { b.onclick = () => { x[1](b.dataset.v); fit(); save(); settings(); tally(running && !!callDone); if (!running && $("#word").textContent === "READY") $("#sub").textContent = idle(); }; });
   });
-  $("#reset").onclick = () => { const b = $("#reset"); if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "Tap again to clear it"; setTimeout(() => { b.dataset.sure = ""; b.textContent = "Clear my ear-trainer history"; }, 3000); return; } const keepS = { lo: S.lo, hi: S.hi, hold: S.hold, strict: S.strict, voice: S.voice, cmp: S.cmp, line: S.line, mode: S.mode, sayName: S.sayName, ref: S.ref, callFirst: S.callFirst, streak: S.streak, sayCents: S.sayCents, seen: S.seen }; S = Object.assign(fresh(), keepS); ses = sesFrom(null, running ? Date.now() : 0); save(); settings(); tally(); history(); b.dataset.sure = ""; b.textContent = "Cleared"; };
-  const idle = () => "Tap START. It says a note and plays it on piano. You sing it back and hold it till the click. " + (S.callFirst ? "You call it, flat, on it or sharp, then it tells you. " : "Then it tells you if you hit it. ") + (S.streak > 1 ? ["", "", "Two", "Three"][S.streak] + " hits in a row and it moves to the next note." : "");
+  $("#reset").onclick = () => { const b = $("#reset"); if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = "Tap again to clear it"; setTimeout(() => { b.dataset.sure = ""; b.textContent = "Clear my ear-trainer history"; }, 3000); return; } const keepS = { lo: S.lo, hi: S.hi, hold: S.hold, strict: S.strict, voice: S.voice, cmp: S.cmp, line: S.line, mode: S.mode, sayName: S.sayName, ref: S.ref, callFirst: S.callFirst, streak: S.streak, sayCents: S.sayCents, seen: S.seen, seenLeaps: S.seenLeaps, stage: S.stage }; S = Object.assign(fresh(), keepS); ses = sesFrom(null, running ? Date.now() : 0); save(); settings(); tally(); history(); b.dataset.sure = ""; b.textContent = "Cleared"; };
+  const idle = () => (S.mode === "runs" ? "Tap START. It plays a short run on piano. You sing it back, and it tells you which notes you missed. " : S.mode === "leaps" ? "Tap START. It plays two notes on piano. You sing both and hold the second till the click. " : "Tap START. It says a note and plays it on piano. You sing it back and hold it till the click. ") + (S.mode === "runs" ? "" : (S.callFirst ? "You call it, flat, on it or sharp, then it tells you. " : "Then it tells you if you hit it. ") + (S.streak > 1 ? ["", "", "Two", "Three"][S.streak] + " hits in a row and it moves on." : ""));
+  /* his own numbers from a stage set arrive in the link (ear.html#stage=...), are kept on this phone, and the link is wiped from the address bar.
+     They are never part of this site: the page only knows how to read them. */
+  let stageNew = false;
+  (() => {
+    if ((location.hash || "").indexOf("stage=") < 0) return;
+    const m = /[#&]stage=([A-Za-z0-9_-]+)$/.exec(location.hash);
+    if (m) try {
+      const o = JSON.parse(atob(m[1].replace(/-/g, "+").replace(/_/g, "/"))), c = {};
+      EAR.LEAPS.forEach(L => { const x = o && o.c && o.c[L.k]; if (Array.isArray(x) && x.length >= 3 && x.slice(0, 3).every(v => typeof v === "number" && isFinite(v))) c[L.k] = [Math.max(0, Math.round(x[0])), Math.max(0, Math.min(100, Math.round(x[1]))), Math.max(-200, Math.min(200, Math.round(x[2])))]; });
+      if (Object.keys(c).length) { S.stage = { src: String(o.src || "stage set").replace(/[^A-Za-z0-9 .,'-]/g, "").slice(0, 40), base: Math.max(0, Math.min(100, Math.round(+o.base || 50))), c }; save(); stageNew = true; }
+    } catch (e) {}
+    try { window.history.replaceState(null, "", location.pathname + location.search); } catch (e) {}      // (window.history: "history" here is the session list)
+  })();
   ses = sesFrom(recent(), 0); settings(); tally(); history(); micChip(); prefetch(); $("#sub").textContent = idle();
+  if (stageNew) show("good", "STAGE NOTES IN", "Leaps now follow your " + S.stage.src + ". Pick Leaps up top and tap START.");
   /* test hooks (?sim=0&loop=1): play one of the page's own notes into the listener and report the pitch and level it reads; list what is loaded */
   window.__ear.probe = async (midi, secs, kind) => {
     await audio(); await loadSounds(); const was = S.ref; S.ref = kind || "piano"; const e = ref([{ m: midi, d: secs || 1.2 }]), a = e - (secs || 1.2) - 0.18, v = [], lv = []; S.ref = was;
@@ -609,6 +688,7 @@
   };
   window.__ear.sounds = () => ({ piano: Object.keys(P).length, clips: CLIPS ? Object.keys(CLIPS).length : 0, sayGain: SAYGAIN });
   window.__ear.tap = () => { ctx(); return { AC, out, live }; };
+  window.__ear.leapW = leapW;
   window.__ear.clip = () => lastClip ? { sr: lastClip.buf.sampleRate, gain: lastClip.gain, x: Array.from(lastClip.buf.getChannelData(0)) } : null;      // the last stretch of tape that was played back
   window.__ear.sayAll = async names => { await audio(); await loadSounds(); const r = []; for (const n of names) { const e = say(n, 0.1); r.push(e); } return r; };
   if (Q.auto === "1") $("#go").click();

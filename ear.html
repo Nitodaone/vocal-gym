@@ -36,6 +36,11 @@
   .tally { display: flex; gap: 20px; margin-top: 18px; border-top: 1px solid var(--line); padding-top: 14px; }
   .tally div { font-size: 13px; color: var(--mute); letter-spacing: .04em; }
   .tally b { display: block; font-size: 24px; color: var(--ink); font-weight: 800; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
+  #subbox { position: relative; }
+  #subbox.live #sub { visibility: hidden; min-height: 86px; }
+  #subbox.live + #bar { display: none; }      /* the line shows how long he has held, so the bar's room goes to the line */
+  #trace { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+  #trace[hidden] { display: none; }
   #calls { display: flex; gap: 10px; margin-top: 12px; }
   #calls[hidden] { display: none; }
   #calls button { flex: 1; padding: 20px 4px; border-radius: 14px; border: 2px solid var(--line); background: var(--panel); color: var(--ink); font: inherit; font-weight: 800; font-size: 18px; letter-spacing: .05em; }
@@ -70,7 +75,10 @@
   <div class="head"><span class="mode" id="mode">Ready</span><span class="mic" id="mic"><i></i><b>MIC OFF</b></span></div>
   <div id="note"></div>
   <div id="word">READY</div>
-  <div id="sub">Tap START. It says a note and plays it on piano. You sing it back and hold it till the click. You call it, flat, on it or sharp, then it tells you. Three hits in a row and it moves to the next note.</div>
+  <div id="subbox">
+    <div id="sub">Tap START. It says a note and plays it on piano. You sing it back and hold it till the click. You call it, flat, on it or sharp, then it tells you. Three hits in a row and it moves to the next note.</div>
+    <canvas id="trace" hidden></canvas>
+  </div>
   <div id="bar"><i></i></div>
   <div id="calls" hidden><button type="button" data-v="flat">FLAT</button><button type="button" data-v="on">ON IT</button><button type="button" data-v="sharp">SHARP</button></div>
   <div class="tally"><div><b id="tHolds">0/0</b>holds hit</div><div><b id="tCalls">0/0</b>calls right</div><div><b id="tRuns">0/0</b>runs clean</div><div><b id="tTime">0:00</b>session</div></div>
@@ -93,7 +101,8 @@
     <div class="kv"><span>Note sound</span><span class="seg" id="segRef"><button type="button" data-v="piano">Piano</button><button type="button" data-v="voice">Voice</button></span></div>
     <div class="kv"><span>Say the note name first</span><span class="seg" id="segName"><button type="button" data-v="1">On</button><button type="button" data-v="0">Off</button></span></div>
     <div class="kv"><span>Verdicts</span><span class="seg" id="segVoice"><button type="button" data-v="1">Spoken</button><button type="button" data-v="0">Sounds</button></span></div>
-    <div class="kv"><span>On a miss, play my note then the right one</span><span class="seg" id="segCmp"><button type="button" data-v="1">On</button><button type="button" data-v="0">Off</button></span></div>
+    <div class="kv"><span>On a miss, play back</span><span class="seg" id="segCmp"><button type="button" data-v="voice">My voice</button><button type="button" data-v="piano">Piano</button><button type="button" data-v="off">Off</button></span></div>
+    <div class="kv"><span>Live pitch line</span><span class="seg" id="segLine"><button type="button" data-v="first">First try</button><button type="button" data-v="always">Always</button><button type="button" data-v="off">Off</button></span></div>
     <div class="kv"><span>Run speed</span><span class="step"><button type="button" id="lvDn" aria-label="Runs slower">−</button><b id="lvV"></b><button type="button" id="lvUp" aria-label="Runs faster">+</button></span></div>
     <p class="note" id="weak"></p>
     <p class="note">The green light by MIC shows when it hears you. The bar fills while you hold. Notes from G#4 up get fewer tries in a row, to save your voice. Holds are judged in cents, on the body of the note. Runs are judged on right note or wrong note. With verdicts on Sounds: two bright ticks is a hit, a low thud is flat, a high tick is sharp.</p>
@@ -102,6 +111,6 @@
 </div>
 <script src="engine.js?v=5"></script>
 <script src="ear-core.js?v=3"></script>
-<script src="ear.js?v=3"></script>
+<script src="ear.js?v=4"></script>
 </body>
 </html>

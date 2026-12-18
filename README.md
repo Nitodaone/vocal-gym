@@ -15,6 +15,8 @@ A phone-first singing practice app. The original singer sings a phrase, the band
 - `ear.html`, `ear.js`, `ear-core.js`: the ear trainer. It says a note's name, plays it on the piano, the singer sings it back and holds
   it until a click, calls it himself (flat, on it, sharp), and then it says the verdict with the exact cents; it stays on a note until
   it has been hit three times in a row (fewer tries on the top notes). Then short runs, judged on right note or wrong note. No timer.
+  The first try at a note shows a live line of his pitch against the target; the tries after it are blind. On a miss it plays his own
+  take back, then the same take moved onto the note. The take is held in memory for that one note and is never stored or sent.
   Sessions are logged in the browser's own storage on the phone, rep by rep; nothing is sent anywhere.
   One sound at a time: piano, spoken words and cues all go through one audio clock and queue behind each other, and it only listens
   while it is silent itself. All notes are made on the device; `ear-core.js` (the judging) also runs under Node for testing

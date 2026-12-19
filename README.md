@@ -20,6 +20,9 @@ A phone-first singing practice app. The original singer sings a phrase, the band
   browser's storage and wiped from the address bar; they are not in this repo.
   The first try at a note shows a live line of his pitch against the target; the tries after it are blind. On a miss it plays his own
   take back, then the same take moved onto the note. The take is held in memory for that one note and is never stored or sent.
+  There is no fixed level for what counts as singing: the bar sits 12 dB over the room and follows his own voice, so a phone across
+  the room still hears him (the levels of the last try are shown under Settings). A pitch map shows where he sits on each note,
+  from the tries made without the line.
   Sessions are logged in the browser's own storage on the phone, rep by rep; nothing is sent anywhere.
   One sound at a time: piano, spoken words and cues all go through one audio clock and queue behind each other, and it only listens
   while it is silent itself. All notes are made on the device; `ear-core.js` (the judging) also runs under Node for testing

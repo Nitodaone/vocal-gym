@@ -29,6 +29,7 @@
     this.d = new Float32Array(this.maxLag + 2);
     this.minRms = opts.minRms || 0.003;
     this.margin = opts.margin || 0.06;
+    this.dip = opts.dip || 0;                                // semitones: after the period is chosen, settle on the deepest point of that same dip (see pick). 0 = off
     this.rms = 0; this.lvl = -120;
     if (opts.lp) {                                            // optional low-pass before the pitch search: keeps drum bleed (hats, snare) out of it
       var w = Math.tan(Math.PI * opts.lp / this.dsr), q = Math.SQRT1_2, nn = 1 / (1 + w / q + w * w);
@@ -68,7 +69,14 @@
     for (tau = lo; tau <= hi; tau++) if (d[tau] < d[tau - 1] && d[tau] <= d[tau + 1]) { mins.push(tau); if (d[tau] < dmin) dmin = d[tau]; }
     if (!mins.length || dmin > worst) return null;
     var lim = Math.min(worst, dmin + this.margin);
-    for (var k = 0; k < mins.length; k++) if (d[mins[k]] <= lim) return this._at(mins[k]);
+    for (var k = 0; k < mins.length; k++) if (d[mins[k]] <= lim) {
+      /* "The shortest dip" is how an octave or a fifth below is told from the note itself. But in noise one dip breaks up into several little
+         ones, and taking the first of those reads sharp (up to 15 cents when the voice is barely over the room). With dip set, the choice
+         of period stands and the reading moves to the deepest of the little dips within that many semitones above it in lag. */
+      var best = mins[k];
+      if (this.dip) { var top = mins[k] * Math.pow(2, this.dip / 12); for (var q = k + 1; q < mins.length && mins[q] <= top; q++) if (d[mins[q]] < d[best]) best = mins[q]; }
+      return this._at(best);
+    }
     return null;
   };
   Detector.prototype.detect = function (frame, off, range) {

@@ -67,6 +67,8 @@
   .srow .meter { height: 4px; background: var(--line); border-radius: 2px; margin-top: 8px; }
   .srow .meter i { display: block; height: 100%; background: var(--good); border-radius: 2px; }
   #hist { margin-top: 10px; }
+  #map { display: block; width: 100%; height: 132px; }
+  #mapBox, #set { margin-top: 0; }
   .link { background: none; border: 0; color: var(--mute); font: inherit; font-size: 13px; padding: 14px 0 0; text-decoration: underline; text-underline-offset: 3px; }
 </style>
 </head>
@@ -91,6 +93,11 @@
     <summary id="histSum">Sessions</summary>
     <div id="sessions"></div>
   </details>
+  <details id="mapBox">
+    <summary>Pitch map</summary>
+    <canvas id="map"></canvas>
+    <p class="note" id="mapNote"></p>
+  </details>
   <details id="set">
     <summary>Settings and weak notes</summary>
     <div class="kv"><span>Lowest note</span><span class="step"><button type="button" id="loDn" aria-label="Lowest note down">−</button><b id="loV"></b><button type="button" id="loUp" aria-label="Lowest note up">+</button></span></div>
@@ -108,12 +115,13 @@
     <div class="kv"><span>Run speed</span><span class="step"><button type="button" id="lvDn" aria-label="Runs slower">−</button><b id="lvV"></b><button type="button" id="lvUp" aria-label="Runs faster">+</button></span></div>
     <p class="note" id="weak"></p>
     <p class="note" id="stage"></p>
+    <p class="note" id="lvl"></p>
     <p class="note">The green light by MIC shows when it hears you. The bar fills while you hold. Notes from G#4 up get fewer tries in a row, to save your voice. Holds and leaps are judged in cents, on the body of the note. Runs are judged on right note or wrong note. With verdicts on Sounds: two bright ticks is a hit, a low thud is flat, a high tick is sharp.</p>
     <button class="link" id="reset" type="button">Clear my ear-trainer history</button>
   </details>
 </div>
-<script src="engine.js?v=5"></script>
+<script src="engine.js?v=6"></script>
 <script src="ear-core.js?v=5"></script>
-<script src="ear.js?v=5"></script>
+<script src="ear.js?v=6"></script>
 </body>
 </html>
